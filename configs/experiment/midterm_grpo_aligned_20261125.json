@@ -1,7 +1,7 @@
 {
   "version": "2026-11-25",
-  "recipe_id": "midterm-t1-t5-matched-to-t2-t3-v1",
-  "scope": "Superseded short-run T1/T5 GRPO drafts are replaced for controlled comparison by this planned recipe. T2/T3 retain their original hybrid algorithm and handoff recipe.",
+  "recipe_id": "midterm-t1-t5-matched-to-t2-t3-v2-own-runtime",
+  "scope": "T1/T5 use our own Dual-Track-OPD/veRL runtime, aligned verifier and independent geometry monitor. PR #18 supplies the T2/T3 numerical/public RL reference, not our GRPO implementation.",
   "datasets": {
     "mopd15k": {
       "repo_id": "lzy-vlm-lab-opd/MOPD-route-v2-train-15k",
@@ -16,30 +16,62 @@
   },
   "alignment_contract": {
     "reference_recipe": "docs/midterm_report_202611/rlsd_rlrt_reproduction_20261124/configs/experiment_recipe.json",
-    "reference_runtime": "original PR #18 hybrid stack; do not substitute the old Dual-Track-OPD baseline backend",
-    "common_field_rule": "Every common field is copied exactly from the T2/T3 recipe except opsd.grpo_opsd_mode.",
+    "reference_runtime": "PR #18 hybrid stack remains the T2/T3 reference only; it is not a dependency of our T1/T5 launcher.",
+    "common_field_rule": "Public algorithm, data, and numerical RL fields match T2/T3. Hardware-only resource overrides are declared separately in own_runtime.h200_resource_profile; global/mini batch and rollout count remain unchanged.",
     "t1_t5_algorithm": {
-      "opsd.grpo_opsd_mode": "grpo"
+      "algorithm.adv_estimator": "grpo",
+      "teacher_route": "not_configured",
+      "norm_adv_by_std_in_grpo": true
     },
     "t2_t3_algorithm": {
       "opsd.grpo_opsd_mode": "hybrid"
     },
-    "teacher_settings_in_grpo_mode": "Inherited for common-field fidelity but inactive: effective lambda is zero and teacher scoring/prompts are disabled.",
     "algorithmic_invariants": {
-      "advantage": "Per-UID GRPO outcome advantage; eight rollouts per group; sample standard deviation with denominator G-1 and epsilon 1e-6.",
-      "loss": "Original hybrid stack PPO/GRPO policy loss and distributed valid-response-token reduction, including binary-group rlsd_loss_mask semantics.",
-      "optimizer_updates": "At most 400: global steps with no nonzero policy-gradient signal skip the actor optimizer update."
+      "advantage": "Our veRL per-UID GRPO outcome advantage; eight rollouts per group; sample standard deviation with denominator G-1 and epsilon 1e-6.",
+      "loss": "Our standard veRL PPO/GRPO token-mean loss with dynamic micro-batching; PR binary_reward_groups/rlsd_loss_mask are not claimed.",
+      "optimizer_updates": "At most 400 planned updates; actual updates and unique prompts require log reconciliation.",
+      "loop_control": "Our finite-epoch outer loop uses upper bounds T1=4/T5=7; total_training_steps=400 remains the hard stop."
     },
     "comparison_pairs": {
-      "T1_T2": "Same Base revision and 30k dataset mixture required; only the intended GRPO-versus-hybrid training route should differ.",
-      "T5_T3": "Same 15k RL dataset and public RL configuration; SFT versus MOPD initialization remains an intentional route difference, not an initialization-only ablation.",
+      "T1_T2": "Same required Base revision and 30k mixture; public RL budget/config is aligned, while own verifier/runtime versus original OSS v3/hybrid remains a declared comparison boundary.",
+      "T5_T3": "Same 15k RL data and public RL configuration; SFT versus MOPD initialization and own versus hybrid route are intentional differences, not an initialization-only ablation.",
       "T1_T5": "Different RL datasets (30k versus 15k); do not interpret their delta as an SFT-only effect."
+    }
+  },
+  "own_runtime": {
+    "project": "Dual-Track-OPD",
+    "launcher": "scripts/hpc/run_midterm_aligned_grpo.sh",
+    "t1_config": "configs/experiment/midterm_t1_base_grpo_aligned_v2.yaml",
+    "t5_config": "configs/experiment/midterm_t5_base_sft_grpo_aligned_v2.yaml",
+    "data_config": "configs/data/midterm_rl_aligned_v2.yaml",
+    "python": "/inspire/hdd/global_user/mengweicheng-240108120092/lzy/envs/va-opd-qwen35-v090-cu132-r595-v1/bin/python",
+    "backend": "/inspire/hdd/global_user/mengweicheng-240108120092/lzy/fc-opd-storage/backends/verl-qwen35-v090-cu132",
+    "reward": "scripts/sft_rl/midterm_aligned_rule_reward.py",
+    "reward_version": "midterm-grpo-aligned-verifier-v2",
+    "teacher_or_opsd_fields_enabled": false,
+    "checkpoint_policy": "Rolling keep two plus protected best/final; finalization prunes other intermediates after verification.",
+    "h200_resource_profile": {
+      "id": "h200_8x141gb_initial_unverified",
+      "status": "PROPOSED_REQUIRES_GPU_SMOKE",
+      "target": "8x NVIDIA H200 141GB",
+      "global_batch_policy": "UNCHANGED: 400 steps x 256 prompts x 8 rollouts; mini-batch remains 256 prompts",
+      "nominal_token_budget_is_strict_microbatch_cap": false,
+      "reference_worker_active_without_kl": false,
+      "hydra_overrides": {
+        "actor_rollout_ref.actor.ppo_max_token_len_per_gpu": 32768,
+        "actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu": 32768,
+        "actor_rollout_ref.ref.log_prob_max_token_len_per_gpu": 32768,
+        "actor_rollout_ref.rollout.max_num_batched_tokens": 65536,
+        "actor_rollout_ref.rollout.gpu_memory_utilization": 0.8
+      },
+      "verification_metrics": ["perf/max_memory_allocated_gb", "perf/max_memory_reserved_gb", "nvidia-smi per-rank utilization/memory", "rollout and actor-update elapsed time"]
     }
   },
   "prompt_protocol": {
     "template": "reference_code/examples/visual_rl/format_prompt/unified.jinja",
     "sha256": "42393b26003d0db3bcb69ed0ffe9ddf3d1a4f7a1a2df1727b011199d9f1e18d3",
     "answer_protocol": "thought",
+    "application_count": 1,
     "published_think_prompt_may_be_used_directly": false
   },
   "data_policy": {
@@ -48,12 +80,13 @@
     "downsample": false,
     "shuffle_in_original_dataloader": true,
     "seed": 1,
-    "val": "ORIGINAL_INDEPENDENT_VALIDATION_ASSET_REQUIRED",
-    "published_prompts_are_provenance_only": true
+    "val": "OWN_GEOMETRY3K_MONITOR_256_EXACT_ID_QUESTION_PAIR_IMAGE_EXCLUSION",
+    "published_prompts_are_provenance_only": true,
+    "semantic_or_paraphrase_dedup": false
   },
   "common": {
-    "reward_identity": "rstg_oss_verifier_v3",
-    "reward_source_status": "ORIGINAL_SOURCE_AND_DEPENDENCIES_REQUIRED",
+    "reward_identity": "midterm-grpo-aligned-verifier-v2",
+    "reward_source_status": "OWN_IMPLEMENTED_AND_FULL_GOLD_WRONG_REPLAY_REQUIRED",
     "algorithm.adv_estimator": "grpo",
     "algorithm.disable_kl": true,
     "algorithm.use_kl_loss": false,
@@ -70,10 +103,7 @@
     "data.image_max_pixels": 1048576,
     "worker.actor.global_batch_size": 256,
     "worker.actor.optim.lr": 1e-06,
-    "worker.actor.optim.betas": [
-      0.9,
-      0.999
-    ],
+    "worker.actor.optim.betas": [0.9, 0.999],
     "worker.actor.optim.weight_decay": 0.01,
     "worker.actor.optim.lr_scheduler_type": "constant",
     "worker.actor.clip_ratio_low": 0.2,
@@ -91,32 +121,10 @@
     "worker.rollout.gpu_memory_utilization": 0.6,
     "worker.rollout.max_num_batched_tokens": 32768,
     "worker.rollout.enforce_eager": false,
-    "opsd.enable_grpo_opsd_simple": true,
-    "opsd.grpo_opsd_mode": "grpo",
-    "opsd.binary_reward_groups": true,
-    "opsd.freeze_teacher_model": true,
-    "opsd.teacher_context_mode": "hint",
-    "opsd.use_gt_as_hint": true,
-    "opsd.rlsd_lambda": 0.5,
-    "opsd.rlsd_lambda_warmup_steps": 0,
-    "opsd.rlsd_lambda_decay_steps": 200,
-    "opsd.rlsd_teacher_sync_interval": 10,
-    "opsd.rlsd_positive_reweight_clip_range": 0.5,
-    "opsd.rlsd_negative_reweight_clip_range": 0.2,
-    "opsd.rlsd_reweight_clip_range": 0.2,
-    "opsd.rlsd_thought_only": false,
-    "opsd.rlsd_negative_only": false,
-    "opsd.eapo_negative_kappa": 0.0,
-    "opsd.rise_enabled": false,
-    "opsd.dcsd_enabled": false,
-    "opsd.enable_sdpo": false,
-    "opsd.self_distill_negative_off_policy": false,
     "trainer.nnodes": 1,
     "trainer.n_gpus_per_node": 8,
     "trainer.max_steps": 400,
-    "trainer.total_epochs": 3,
     "trainer.save_freq": 50,
-    "trainer.save_limit": -1,
     "trainer.val_freq": 50,
     "trainer.val_before_train": false,
     "trainer.checkpoint_require_complete": true,
@@ -126,34 +134,24 @@
     "t1_base_grpo": {
       "task": "T1",
       "comparison_arm": "T2",
-      "stage_sequence": [
-        "Base",
-        "GRPO"
-      ],
+      "stage_sequence": ["Base", "GRPO"],
       "model": "Qwen/Qwen3-VL-8B-Instruct",
       "model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
-      "datasets": [
-        "mopd15k",
-        "rstg15k"
-      ],
-      "rows_before_filter": 30000
+      "datasets": ["mopd15k", "rstg15k"],
+      "rows_before_filter": 30000,
+      "epoch_loop_upper_bound": 4
     },
     "t5_post_sft_grpo": {
       "task": "T5",
       "comparison_arm": "T3",
-      "stage_sequence": [
-        "Base",
-        "SFT",
-        "GRPO"
-      ],
+      "stage_sequence": ["Base", "SFT", "GRPO"],
       "base_model": "Qwen/Qwen3-VL-8B-Instruct",
       "base_model_revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
       "model": "RECORD_FINAL_SFT_PARENT_CHECKPOINT",
       "model_revision": "RECORD_IMMUTABLE_SFT_PARENT_REVISION",
-      "datasets": [
-        "rstg15k"
-      ],
+      "datasets": ["rstg15k"],
       "rows_before_filter": 15000,
+      "epoch_loop_upper_bound": 7,
       "sft_volume_contract": {
         "train_rows": 148054,
         "global_batch_size": 64,
@@ -165,14 +163,11 @@
       }
     }
   },
-  "config_status": "PLANNED_BLOCKED_NOT_A_COMPLETE_RUNTIME_CONFIG",
+  "config_status": "OWN_RUNTIME_READY_FOR_GPU_SMOKE",
   "execution_status": "NOT_LAUNCHED",
   "run_blockers": {
-    "original_runtime_and_dependencies": "REQUIRES_SERVER_VERIFICATION: supply immutable repository/backend revisions, complete environment, and resolved T1/T5 configs using the original hybrid stack.",
-    "original_oss_v3_reward": "MISSING: obtain original rstg_oss_verifier_v3 source and dependencies; the old baseline reward is incompatible with the 30k mixture.",
-    "original_independent_validation": "MISSING: obtain the original independent validation asset and record its immutable identity.",
+    "own_runtime_semantic_smoke": "REQUIRES_SERVER_VERIFICATION: actual eight-H200 propagation, UID groups, v2 rewards, optimizer update, teacher-free pure GRPO, per-rank peak memory/throughput and checkpoint save/restore must pass human review before the initial resource profile is accepted.",
     "base_checkpoint_equivalence": "REQUIRES_SERVER_VERIFICATION: the original T2 Base revision is unresolved; prove it equals the pinned T1/T5 Base revision or rerun T2 with that revision.",
-    "t5_sft_parent": "MISSING: record the final SFT checkpoint, immutable revision, resolved SFT config, and log-reconciled SFT training volume before GRPO.",
-    "resolved_config_and_semantic_smoke": "REQUIRES_SERVER_VERIFICATION: verify exact config propagation, original thought template, reward coverage, UID group size eight, masks/reductions, teacher-free GRPO mode, and optimizer-skip accounting before full training."
+    "t5_sft_parent": "MISSING: complete and review our own SFT smoke/full, record the final step-6939 parent, immutable content identity, resolved SFT config and log-reconciled volume before GRPO full."
   }
 }

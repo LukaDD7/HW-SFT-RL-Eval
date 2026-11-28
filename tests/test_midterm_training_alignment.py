@@ -54,23 +54,79 @@ def test_pr_recipe_retains_original_hybrid_cohort() -> None:
     assert 400 * 256 * 8 == 819200
 
 
-def test_aligned_grpo_common_fields_match_original_except_mode() -> None:
+def test_aligned_grpo_public_fields_match_original_with_declared_runtime_boundaries() -> None:
     original = load_json(SOURCE_RECIPE)
     aligned = load_json(ALIGNED_RECIPE)
     assert aligned["datasets"] == original["datasets"]
-    assert aligned["data_policy"] == original["data_policy"]
-    assert set(aligned["common"]) == set(original["common"])
-    differences = {
-        key: (original["common"][key], aligned["common"][key])
-        for key in original["common"]
-        if original["common"][key] != aligned["common"][key]
+    data_differences = {
+        key: (original["data_policy"].get(key), value)
+        for key, value in aligned["data_policy"].items()
+        if original["data_policy"].get(key) != value
     }
-    assert differences == {"opsd.grpo_opsd_mode": ("hybrid", "grpo")}
+    assert data_differences == {
+        "val": (
+            "ORIGINAL_INDEPENDENT_VALIDATION_ASSET_REQUIRED",
+            "OWN_GEOMETRY3K_MONITOR_256_EXACT_ID_QUESTION_PAIR_IMAGE_EXCLUSION",
+        ),
+        "semantic_or_paraphrase_dedup": (None, False),
+    }
+    reference_only = {
+        "reward_identity", "reward_source_status", "trainer.total_epochs",
+        "trainer.save_limit",
+        *(key for key in original["common"] if key.startswith("opsd.")),
+    }
+    resource_only = {
+        "worker.actor.max_token_len_per_gpu",
+        "worker.ref.max_token_len_per_gpu",
+        "worker.rollout.max_num_batched_tokens",
+        "worker.rollout.gpu_memory_utilization",
+    }
+    public_fields = set(original["common"]) - reference_only - resource_only
+    assert public_fields <= set(aligned["common"])
+    assert {key: aligned["common"][key] for key in public_fields} == {
+        key: original["common"][key] for key in public_fields
+    }
+    assert {key: aligned["common"][key] for key in resource_only} == {
+        key: original["common"][key] for key in resource_only
+    }
     assert aligned["alignment_contract"]["t2_t3_algorithm"] == {
         "opsd.grpo_opsd_mode": "hybrid"
     }
-    assert aligned["common"]["opsd.enable_grpo_opsd_simple"] is True
-    assert aligned["common"]["opsd.binary_reward_groups"] is True
+    assert aligned["alignment_contract"]["t1_t5_algorithm"] == {
+        "algorithm.adv_estimator": "grpo",
+        "teacher_route": "not_configured",
+        "norm_adv_by_std_in_grpo": True,
+    }
+    assert not any(key.startswith("opsd.") for key in aligned["common"])
+    assert aligned["own_runtime"]["teacher_or_opsd_fields_enabled"] is False
+
+
+def test_h200_resource_profile_does_not_increase_scientific_batch() -> None:
+    recipe = load_json(ALIGNED_RECIPE)
+    profile = recipe["own_runtime"]["h200_resource_profile"]
+    assert profile["id"] == "h200_8x141gb_initial_unverified"
+    assert profile["status"] == "PROPOSED_REQUIRES_GPU_SMOKE"
+    assert profile["target"] == "8x NVIDIA H200 141GB"
+    assert profile["nominal_token_budget_is_strict_microbatch_cap"] is False
+    assert profile["reference_worker_active_without_kl"] is False
+    assert profile["hydra_overrides"] == {
+        "actor_rollout_ref.actor.ppo_max_token_len_per_gpu": 32768,
+        "actor_rollout_ref.rollout.log_prob_max_token_len_per_gpu": 32768,
+        "actor_rollout_ref.ref.log_prob_max_token_len_per_gpu": 32768,
+        "actor_rollout_ref.rollout.max_num_batched_tokens": 65536,
+        "actor_rollout_ref.rollout.gpu_memory_utilization": 0.8,
+    }
+    common = recipe["common"]
+    assert common["trainer.max_steps"] == 400
+    assert common["data.rollout_batch_size"] == 256
+    assert common["data.mini_rollout_batch_size"] == 256
+    assert common["worker.actor.global_batch_size"] == 256
+    assert common["worker.rollout.n"] == 8
+    assert common["worker.actor.ppo_epochs"] == 1
+    assert common["worker.rollout.gpu_memory_utilization"] == 0.6
+    assert common["worker.actor.max_token_len_per_gpu"] == 8192
+    assert "perf/max_memory_allocated_gb" in profile["verification_metrics"]
+    assert "perf/max_memory_reserved_gb" in profile["verification_metrics"]
 
 
 def test_pairwise_data_and_initialization_contracts() -> None:
@@ -93,24 +149,27 @@ def test_pairwise_data_and_initialization_contracts() -> None:
     assert t5["stage_sequence"] == ["Base", "SFT", "GRPO"]
 
 
-def test_aligned_recipe_preserves_blockers_and_original_protocol() -> None:
+def test_aligned_recipe_preserves_own_runtime_boundaries_and_prompt_protocol() -> None:
     recipe = load_json(ALIGNED_RECIPE)
-    assert recipe["config_status"] == "PLANNED_BLOCKED_NOT_A_COMPLETE_RUNTIME_CONFIG"
+    assert recipe["config_status"] == "OWN_RUNTIME_READY_FOR_GPU_SMOKE"
     assert recipe["execution_status"] == "NOT_LAUNCHED"
     assert set(recipe["run_blockers"]) == {
-        "original_runtime_and_dependencies",
-        "original_oss_v3_reward",
-        "original_independent_validation",
+        "own_runtime_semantic_smoke",
         "base_checkpoint_equivalence",
         "t5_sft_parent",
-        "resolved_config_and_semantic_smoke",
     }
     for blocker in recipe["run_blockers"].values():
         assert blocker.startswith(("MISSING:", "REQUIRES_SERVER_VERIFICATION:"))
-    assert recipe["common"]["reward_identity"] == "rstg_oss_verifier_v3"
-    assert recipe["common"]["reward_source_status"] == "ORIGINAL_SOURCE_AND_DEPENDENCIES_REQUIRED"
-    assert recipe["data_policy"]["val"] == "ORIGINAL_INDEPENDENT_VALIDATION_ASSET_REQUIRED"
+    runtime = recipe["own_runtime"]
+    assert runtime["project"] == "Dual-Track-OPD"
+    assert runtime["launcher"] == "scripts/hpc/run_midterm_aligned_grpo.sh"
+    assert "/envs/va-opd-qwen35-v090-cu132-r595-v1/bin/python" in runtime["python"]
+    assert "/backends/verl-qwen35-v090-cu132" in runtime["backend"]
+    assert recipe["common"]["reward_identity"] == runtime["reward_version"] == "midterm-grpo-aligned-verifier-v2"
+    assert recipe["common"]["reward_source_status"] == "OWN_IMPLEMENTED_AND_FULL_GOLD_WRONG_REPLAY_REQUIRED"
+    assert recipe["data_policy"]["val"] == "OWN_GEOMETRY3K_MONITOR_256_EXACT_ID_QUESTION_PAIR_IMAGE_EXCLUSION"
     assert recipe["prompt_protocol"]["published_think_prompt_may_be_used_directly"] is False
+    assert recipe["prompt_protocol"]["application_count"] == 1
     manifest = load_json(HANDOFF / "PACKAGE_SHA256.json")
     template = "reference_code/examples/visual_rl/format_prompt/unified.jinja"
     assert recipe["prompt_protocol"]["sha256"] == manifest[template]["sha256"]

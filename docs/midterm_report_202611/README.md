@@ -60,6 +60,10 @@ Global rollout steps and actual optimizer updates remain separate. Pairwise
 initialization/data differences, upstream SFT/MOPD volume, and unresolved
 runtime/reward/checkpoint blockers must be carried into every conclusion. Do
 not claim completed training or method superiority from the recipe alone.
+Use the [aligned GRPO launch guide](aligned_grpo_launch.md) for our own-runtime
+data/reward/validation preflight, dry-run commands, reviewed smoke gates, and T1/T5
+full execution. It does not require original collector assets, reuse the superseded
+50-step launcher, or assert GPU completion.
 
 The PR #18 [RLSD/RLRT reproduction handoff](rlsd_rlrt_reproduction_20261124/)
 provides the T2/T3 hybrid recipe and data-preparation tools. It is not a complete
