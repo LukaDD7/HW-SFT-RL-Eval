@@ -49,16 +49,17 @@
     "reward": "scripts/sft_rl/midterm_aligned_rule_reward.py",
     "reward_version": "midterm-grpo-aligned-verifier-v2",
     "teacher_or_opsd_fields_enabled": false,
-    "checkpoint_policy": "Rolling keep two plus protected best/final; finalization prunes other intermediates after verification.",
+    "checkpoint_policy": "Keep one rolling regular checkpoint and a separately protected validation-best checkpoint; finalization prunes other regular intermediates after verification. Final and best may be separate copies of the same step.",
     "preemptible_grpo_policy": {
-      "full_save_freq": 5,
+      "full_save_freq": 25,
       "full_validation_freq": 50,
+      "regular_rolling_keep": 1,
       "smoke_save_and_validation_freq": 1,
       "t5_sft_save_and_validation_freq": 100,
       "execution": "Detached supervisor with inherited launch lock, persistent PID/log/exit status, and immutable per-attempt evidence.",
       "resume": "Explicit aligned full GRPO only; requires a complete tracker-named checkpoint with eight model, eight optimizer, eight RNG/LR-scheduler extra-state shards, dataloader state, and HF export. Every historical attempt must bind the declared Base/SFT parent.",
       "restart": "Explicit aligned full GRPO only; requires no tracker or numeric checkpoint and never overwrites previous attempts.",
-      "verification": "VERIFIED_LOCALLY; real detached GPU execution, checkpoint writing, optimizer restore, I/O overhead, and 400-step completion require server verification."
+      "verification": "VERIFIED_LOCALLY; real detached GPU execution, completed step-25 checkpoint writing, old-regular cleanup, validation-best preservation, optimizer restore, I/O overhead, and 400-step completion require server verification."
     },
     "h200_resource_profile": {
       "id": "h200_8x141gb_initial_unverified",

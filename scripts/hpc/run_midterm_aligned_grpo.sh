@@ -41,7 +41,8 @@ Geometry3K monitor. It does not require the original collector, hybrid runtime,
 OSS v3 reward, or original validation assets. A full run requires the corresponding
 verified, human-reviewed smoke. T5 full uses only its new final step-6939 SFT parent.
 Execute launches a detached supervisor with persistent PID/log/exit-status records and returns.
-Full GRPO saves every 5 steps but validates every 50. Resume/restart never overwrites old attempts.
+Full GRPO saves every 25 steps, validates every 50, and keeps one regular plus protected best.
+Resume/restart never overwrites old attempts.
 cleanup-smoke irreversibly deletes only smoke weights after every task stage is reviewed;
 logs and audit receipts are retained and verified by full. T5 cleanup requires both
 SFT and GRPO smoke reviews, so do not use it before SFT full.

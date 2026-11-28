@@ -132,8 +132,11 @@ def test_h200_resource_profile_does_not_increase_scientific_batch() -> None:
 def test_preemptible_policy_changes_save_cadence_not_training_volume() -> None:
     recipe = load_json(ALIGNED_RECIPE)
     policy = recipe["own_runtime"]["preemptible_grpo_policy"]
-    assert policy["full_save_freq"] == 5
+    assert policy["full_save_freq"] == 25
     assert policy["full_validation_freq"] == 50
+    assert policy["regular_rolling_keep"] == 1
+    assert "one rolling regular" in recipe["own_runtime"]["checkpoint_policy"]
+    assert "protected validation-best" in recipe["own_runtime"]["checkpoint_policy"]
     assert policy["smoke_save_and_validation_freq"] == 1
     assert policy["t5_sft_save_and_validation_freq"] == 100
     assert policy["verification"].startswith("VERIFIED_LOCALLY;")

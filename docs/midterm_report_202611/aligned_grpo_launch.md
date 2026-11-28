@@ -152,9 +152,10 @@ profile 再重新 smoke。若 32768 有充足余量，也应先比较多步吞�
 
 SFT smoke 同理检查 loss mask、监督 token、非空完成段、学习率/更新和 checkpoint 恢复。
 复核命令会验证完成回执、当前配置、launch receipt、日志哈希及最终模型；缺文件或日志被改动
-都会拒绝。已有 review 不会被覆盖。唯一兼容例外是旧 smoke 之后仅将 **full GRPO** 保存频率从
-50 调成 5：原 review/completion/launch/log 字节与哈希仍须完全一致，历史 resolved config 除
-full `grpo.save_freq` 外必须逐字段相同；学习率、数据、模型或 smoke 配置变化仍会拒绝。
+都会拒绝。已有 review 不会被覆盖。唯一兼容例外是 **full GRPO** 的 `grpo.save_freq` 和
+`checkpointing.rolling_keep`：例如旧 smoke 的 50/rolling-2 审批可在当前 25/rolling-1 下复用。
+原 review/completion/launch/log 字节与哈希仍须完全一致，历史 resolved config 除这两个字段外
+必须逐字段相同；学习率、数据、模型、资源或 smoke 配置变化仍会拒绝。
 
 ## 4. full、存储和结果解释
 
@@ -165,14 +166,15 @@ completion receipt 和日志哈希必须一致，且数值 checkpoint 与 protec
 用清理回执替代 T5 SFT parent 或其他 full checkpoint。
 
 训练完成后 orchestrator 验证 final/best 模型并写完成回执；zero exit 本身不算语义通过。
-T1/T5 的 **full GRPO 每 5 步保存、每 50 步验证**，保存点为 5/10/.../400，验证点仍为
+T1/T5 的 **full GRPO 每 25 步保存、每 50 步验证**，保存点为 25/50/.../400，验证点仍为
 50/100/.../400，训练前不验证。smoke 仍是 1/1，T5 SFT 仍是 100/100。backend 独立处理两个
 频率，同步 step 先保存再验证；不增加 validation 次数，也不改 400 步、batch 或优化器。
 
-保存策略是 rolling keep 2，外加受保护的 best 和 final，成功后删除其他中间点；这不继承参考的
-`save_limit=-1`。配置要求 full 启动前至少 384 GiB 可用，但该门槛不是容量保证。每 5 步保存会
-显著增加共享盘写入和潜在单步耗时；需监控真实 checkpoint 大小、tracker、保存耗时和剩余空间，
-不能把 384-GiB preflight 或返回的 PID 当成容量/完成保证。
+保存策略是 rolling keep 1，外加受保护的 validation-best 和 final。backend 在新 regular 完整保存后
+才删除上一个 regular；成功后删除其他中间点。best 与 final 若来自同一步，仍可能有独立物理副本，
+不宣称去重。这不继承参考的 `save_limit=-1`。配置要求 full 启动前至少 384 GiB 可用，但该门槛不是
+容量保证。每 25 步保存会增加共享盘写入和潜在单步耗时；需监控真实 checkpoint 大小、tracker、
+保存耗时和剩余空间，不能把 384-GiB preflight 或返回的 PID 当成容量/完成保证。
 
 full 不是从 smoke 隐式 resume。每个 arm 从声明的 Base/SFT parent 开始。普通 `full --execute`
 仍要求输出目录为空；已占用目录只有以下两种显式恢复路径，且文件锁会拒绝与旧任务并发：
@@ -208,13 +210,14 @@ cat "$JOB/pid.json"
 tail -F "$JOB/driver.log"
 # 退出后查看 return code；运行中该文件尚未生成。
 cat "$JOB/status.json"
-# 新策略第一个恢复点是 step 5；文件出现前不要宣称 checkpoint 已完成。
+# 新策略第一个恢复点是 step 25；文件出现前不要宣称 checkpoint 已完成。
 ls -d "$RUN"/grpo_full/global_step_*
 cat "$RUN/grpo_full/latest_checkpointed_iteration.txt"
 df -h "$RUN"
 ```
 
-GPU 实例验收依次检查：终端退出后 supervisor/训练仍存活、step 1 有真实 optimizer 指标、step 5
-完整保存并更新 tracker、step 50 才出现第一次 full validation、旧 attempt 文件未改变。若测试恢复，
+GPU 实例验收依次检查：终端退出后 supervisor/训练仍存活、step 1 有真实 optimizer 指标、step 25
+完整保存并更新 tracker、step 50 完整保存后只清理旧 regular 且 protected best 仍存在，且此时才出现
+第一次 full validation、旧 attempt 文件未改变。若测试恢复，
 另需日志明确 `Resuming from .../global_step_N` 且从 N+1 推进。仅凭本地测试、进程启动、loss 有限或
 生成 checkpoint 目录，不能判定 400-step 训练或 optimizer resume 已成功。

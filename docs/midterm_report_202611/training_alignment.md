@@ -129,13 +129,13 @@ flags and then presented as active algorithm controls.
 | Actor / reference token budget per GPU | 8,192 / 8,192 | Initial H200 execution override: 32,768 / 32,768; actor and rollout log-prob use the larger dynamic budget; no reference worker runs without KL |
 | Rollout max batched tokens | 32,768 | Initial H200 execution override: 65,536 |
 | Rollout GPU memory fraction | 0.60 | Initial H200 execution override: 0.80, retaining `free_cache_engine=true` |
-| Save / validation frequency | 50 / 50 | Full GRPO saves 5 / validates 50; smoke 1 / 1; T5 SFT 100 / 100; `val_before_train=false` |
+| Save / validation frequency | 50 / 50 | Full GRPO saves 25 / validates 50; smoke 1 / 1; T5 SFT 100 / 100; `val_before_train=false` |
 | Hardware | One node, 8 GPUs | Target 8xH200 141GB; eight configured device IDs, fail-fast GPU preflight |
 
 The `common` JSON retains the PR's resource and 50/50 checkpoint values as reference values;
 `own_runtime.h200_resource_profile` records the actual initial resource overrides, and
-`own_runtime.preemptible_grpo_policy` records the full-only 5/50 checkpoint/validation cadence,
-detached supervision, and explicit resume/restart boundary. The higher save frequency is a
+`own_runtime.preemptible_grpo_policy` records the full-only 25/50 checkpoint/validation cadence,
+one-regular retention, detached supervision, and explicit resume/restart boundary. The higher save frequency is a
 preemptible-instance operational adjustment, not an algorithm/training-volume improvement;
 validation remains every 50 steps. The resource overrides
 reduce dynamic micro-batch splitting and increase rollout memory headroom without changing
@@ -161,8 +161,9 @@ reward types. Exact exclusion is not semantic/paraphrase deduplication.
 Controlled GRPO resume requires the tracker-named model, optimizer, per-rank RNG/LR-scheduler
 extra state, dataloader state and HF export; historical attempts must also match the declared
 Base/SFT parent. Checkpoint retention differs transparently from the reference: own runs keep
-two rolling checkpoints plus protected best/final, then prune other intermediates
-after successful finalization. The launch preflight uses a storage threshold for
+one rolling regular checkpoint plus separately protected validation-best/final, then prune other
+regular intermediates after successful finalization. Best and final may remain separate physical
+copies of the same step. The launch preflight uses a storage threshold for
 this policy rather than inheriting the reference's approximately-1-TiB all-
 checkpoint estimate; actual capacity still requires monitoring.
 
