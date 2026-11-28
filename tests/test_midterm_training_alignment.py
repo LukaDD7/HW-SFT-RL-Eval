@@ -129,6 +129,23 @@ def test_h200_resource_profile_does_not_increase_scientific_batch() -> None:
     assert "perf/max_memory_reserved_gb" in profile["verification_metrics"]
 
 
+def test_preemptible_policy_changes_save_cadence_not_training_volume() -> None:
+    recipe = load_json(ALIGNED_RECIPE)
+    policy = recipe["own_runtime"]["preemptible_grpo_policy"]
+    assert policy["full_save_freq"] == 5
+    assert policy["full_validation_freq"] == 50
+    assert policy["smoke_save_and_validation_freq"] == 1
+    assert policy["t5_sft_save_and_validation_freq"] == 100
+    assert policy["verification"].startswith("VERIFIED_LOCALLY;")
+    assert "complete" in policy["resume"] and "optimizer" in policy["resume"]
+    assert "no tracker" in policy["restart"] and "never overwrites" in policy["restart"]
+    assert recipe["common"]["trainer.save_freq"] == 50
+    assert recipe["common"]["trainer.val_freq"] == 50
+    assert recipe["common"]["trainer.max_steps"] == 400
+    assert recipe["common"]["data.rollout_batch_size"] == 256
+    assert recipe["common"]["worker.rollout.n"] == 8
+
+
 def test_pairwise_data_and_initialization_contracts() -> None:
     original = load_json(SOURCE_RECIPE)["experiments"]
     aligned = load_json(ALIGNED_RECIPE)["experiments"]

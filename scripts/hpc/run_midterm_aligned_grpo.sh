@@ -24,6 +24,9 @@ Only one 8-GPU stage may run at a time.
   bash scripts/hpc/run_midterm_aligned_grpo.sh T1 approve-smoke --reviewer NAME --confirm-semantic-smoke
   bash scripts/hpc/run_midterm_aligned_grpo.sh T1 cleanup-smoke --execute
   bash scripts/hpc/run_midterm_aligned_grpo.sh T1 full --execute
+  # Only after interruption: resume requires a complete checkpoint; restart requires none.
+  bash scripts/hpc/run_midterm_aligned_grpo.sh T1 full --execute --resume
+  bash scripts/hpc/run_midterm_aligned_grpo.sh T1 restart --execute
 
   bash scripts/hpc/run_midterm_aligned_grpo.sh T5 sft-smoke --execute
   bash scripts/hpc/run_midterm_aligned_grpo.sh T5 approve-sft-smoke --reviewer NAME --confirm-semantic-smoke
@@ -37,6 +40,8 @@ This is our Dual-Track-OPD/veRL runtime with our aligned v2 reward and exact-exc
 Geometry3K monitor. It does not require the original collector, hybrid runtime,
 OSS v3 reward, or original validation assets. A full run requires the corresponding
 verified, human-reviewed smoke. T5 full uses only its new final step-6939 SFT parent.
+Execute launches a detached supervisor with persistent PID/log/exit-status records and returns.
+Full GRPO saves every 5 steps but validates every 50. Resume/restart never overwrites old attempts.
 cleanup-smoke irreversibly deletes only smoke weights after every task stage is reviewed;
 logs and audit receipts are retained and verified by full. T5 cleanup requires both
 SFT and GRPO smoke reviews, so do not use it before SFT full.
@@ -60,6 +65,7 @@ EXECUTE=0
 REVIEWER=""
 CONFIRM=0
 CLEANUP=0
+RESUME=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --execute) EXECUTE=1; shift ;;
@@ -69,24 +75,32 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --confirm-semantic-smoke) CONFIRM=1; shift ;;
+    --resume) RESUME=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown argument: $1" ;;
   esac
 done
 [[ "$TASK" == "T1" || "$TASK" == "T5" ]] || die "Task must be T1 or T5"
 
+RESTART=0
 case "$TASK:$ACTION" in
   T1:smoke|T1:full) CONFIG="$T1_CONFIG"; STAGE=grpo; MODE="$ACTION"; REVIEW=0 ;;
+  T1:restart) CONFIG="$T1_CONFIG"; STAGE=grpo; MODE=full; REVIEW=0; RESTART=1 ;;
   T1:approve-smoke) CONFIG="$T1_CONFIG"; STAGE=grpo; MODE=smoke; REVIEW=1 ;;
   T1:cleanup-smoke) CONFIG="$T1_CONFIG"; STAGE=grpo; MODE=smoke; REVIEW=0; CLEANUP=1 ;;
   T5:sft-smoke) CONFIG="$T5_CONFIG"; STAGE=sft; MODE=smoke; REVIEW=0 ;;
   T5:sft-full) CONFIG="$T5_CONFIG"; STAGE=sft; MODE=full; REVIEW=0 ;;
   T5:smoke|T5:full) CONFIG="$T5_CONFIG"; STAGE=grpo; MODE="$ACTION"; REVIEW=0 ;;
+  T5:restart) CONFIG="$T5_CONFIG"; STAGE=grpo; MODE=full; REVIEW=0; RESTART=1 ;;
   T5:approve-smoke) CONFIG="$T5_CONFIG"; STAGE=grpo; MODE=smoke; REVIEW=1 ;;
   T5:approve-sft-smoke) CONFIG="$T5_CONFIG"; STAGE=sft; MODE=smoke; REVIEW=1 ;;
   T5:cleanup-smoke) CONFIG="$T5_CONFIG"; STAGE=grpo; MODE=smoke; REVIEW=0; CLEANUP=1 ;;
   *) die "Unsupported $TASK action: $ACTION; use --help" ;;
 esac
+if [[ "$RESUME" == "1" ]]; then
+  [[ "$STAGE" == "grpo" && "$MODE" == "full" && "$RESTART" == "0" ]] || \
+    die "--resume is only valid for a full GRPO action, not smoke, SFT, or restart"
+fi
 if [[ "$TASK" == "T1" ]]; then
   FILTER_MIN_ROWS=25600
   FILTER_RECEIPT="$STORAGE_ROOT/setup/t1-rl-filter.json"
@@ -156,5 +170,19 @@ if [[ "$TASK" == "T5" && "$STAGE" == "grpo" ]]; then
   [[ "$MODE" == "smoke" ]] && PARENT_STEP=1
   ARGS+=(--sft-checkpoint "$RUN_ROOT/T5/sft_$MODE/global_step_$PARENT_STEP/huggingface")
 fi
-[[ "$EXECUTE" == "1" ]] && ARGS+=(--execute)
-exec "$TRAIN_PYTHON" "$RUNNER" "${ARGS[@]}"
+[[ "$RESUME" == "1" ]] && ARGS+=(--resume)
+[[ "$RESTART" == "1" ]] && ARGS+=(--restart)
+if [[ "$EXECUTE" == "0" ]]; then
+  exec "$TRAIN_PYTHON" "$RUNNER" "${ARGS[@]}"
+fi
+ARGS+=(--execute)
+LAUNCH_ID="${TASK}_${STAGE}_${MODE}_$(date -u +%Y%m%dT%H%M%SZ)_$$"
+SUPERVISOR_DIR="$RUN_ROOT/$TASK/background/$LAUNCH_ID"
+mkdir -p "$SUPERVISOR_DIR"
+export MIDTERM_LOCK_FD="$LOCK_FD"
+exec "$TRAIN_PYTHON" -m dual_track_opd.midterm_rl.background launch \
+  --log "$SUPERVISOR_DIR/driver.log" \
+  --status "$SUPERVISOR_DIR/status.json" \
+  --pid-receipt "$SUPERVISOR_DIR/pid.json" \
+  --cwd "$DUAL_ROOT" --lock-fd "$LOCK_FD" --startup-seconds 2 \
+  -- "$TRAIN_PYTHON" "$RUNNER" "${ARGS[@]}"

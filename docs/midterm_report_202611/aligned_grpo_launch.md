@@ -24,7 +24,12 @@ bash scripts/hpc/run_midterm_aligned_grpo.sh T1 smoke --execute
 bash scripts/hpc/run_midterm_aligned_grpo.sh T1 approve-smoke --reviewer NAME --confirm-semantic-smoke
 # 仅在需要释放 smoke 权重空间时执行；此操作不可撤销，日志和审计回执保留。
 bash scripts/hpc/run_midterm_aligned_grpo.sh T1 cleanup-smoke --execute
+# 首次 full；旧输出目录必须不存在或为空。
 bash scripts/hpc/run_midterm_aligned_grpo.sh T1 full --execute
+# 仅在旧进程已停止且有完整 checkpoint 时续训。
+bash scripts/hpc/run_midterm_aligned_grpo.sh T1 full --execute --resume
+# 仅在旧进程已停止且完全没有 checkpoint 时，从 Base 重新训练。
+bash scripts/hpc/run_midterm_aligned_grpo.sh T1 restart --execute
 ```
 
 T1 full 验收并释放 GPU 后，再运行 T5。T5 必须先完成这次配置的 SFT，不能拿旧的
@@ -43,6 +48,13 @@ bash scripts/hpc/run_midterm_aligned_grpo.sh T5 approve-smoke --reviewer NAME --
 bash scripts/hpc/run_midterm_aligned_grpo.sh T5 cleanup-smoke --execute
 bash scripts/hpc/run_midterm_aligned_grpo.sh T5 full --execute
 ```
+
+带 `--execute` 的 smoke/full 在数据准备和检查后启动脱离终端的 Python supervisor，然后返回，
+**返回不代表训练完成**。不需要也不应该再添加 `nohup`、`&` 或 `disown`。supervisor 使用独立
+session、脱离 stdin，并继承单实例文件锁；返回的 JSON 给出 supervisor PID、`driver.log`、
+`pid.json` 和 `status.json` 路径。`status.json` 在进程退出时写入并记录 return code；运行中不存在
+该文件不是故障。直接调用底层 `run_midterm.py` 不提供这层后台保护，服务器统一使用本 bash 入口。
+数据准备/filter 阶段仍在终端中执行，真正训练启动后才脱离终端。
 
 smoke/full 去掉 `--execute` 会准备/复用固定数据、做真实 CPU dataset inspect 并打印训练
 命令，但不启动训练。GRPO 入口还会执行或哈希校验复用全量 prompt 过滤：T1/T5 分别至少
@@ -139,8 +151,10 @@ profile 再重新 smoke。若 32768 有充足余量，也应先比较多步吞�
 直接把 actor budget 翻倍。单步 smoke 不能完全覆盖 full 的长尾 batch，full 初期仍需监控。
 
 SFT smoke 同理检查 loss mask、监督 token、非空完成段、学习率/更新和 checkpoint 恢复。
-复核命令会验证完成回执、当前配置、launch receipt、日志哈希及最终模型；缺文件、配置
-改变或日志被改动都会拒绝。已有 review 不会被覆盖。
+复核命令会验证完成回执、当前配置、launch receipt、日志哈希及最终模型；缺文件或日志被改动
+都会拒绝。已有 review 不会被覆盖。唯一兼容例外是旧 smoke 之后仅将 **full GRPO** 保存频率从
+50 调成 5：原 review/completion/launch/log 字节与哈希仍须完全一致，历史 resolved config 除
+full `grpo.save_freq` 外必须逐字段相同；学习率、数据、模型或 smoke 配置变化仍会拒绝。
 
 ## 4. full、存储和结果解释
 
@@ -151,11 +165,56 @@ completion receipt 和日志哈希必须一致，且数值 checkpoint 与 protec
 用清理回执替代 T5 SFT parent 或其他 full checkpoint。
 
 训练完成后 orchestrator 验证 final/best 模型并写完成回执；zero exit 本身不算语义通过。
-保存策略是 rolling keep 2，外加受保护的 best 和 final，成功后删除其他中间点；这不继承参考的
-`save_limit=-1`。配置要求 full 启动前至少 384 GiB 可用，但该门槛不是容量保证，仍需监控真实
-checkpoint 大小和剩余空间。
+T1/T5 的 **full GRPO 每 5 步保存、每 50 步验证**，保存点为 5/10/.../400，验证点仍为
+50/100/.../400，训练前不验证。smoke 仍是 1/1，T5 SFT 仍是 100/100。backend 独立处理两个
+频率，同步 step 先保存再验证；不增加 validation 次数，也不改 400 步、batch 或优化器。
 
-full 不是从 smoke 隐式 resume。每个 arm 从声明的 Base/SFT parent 开始，输出目录必须为空。
+保存策略是 rolling keep 2，外加受保护的 best 和 final，成功后删除其他中间点；这不继承参考的
+`save_limit=-1`。配置要求 full 启动前至少 384 GiB 可用，但该门槛不是容量保证。每 5 步保存会
+显著增加共享盘写入和潜在单步耗时；需监控真实 checkpoint 大小、tracker、保存耗时和剩余空间，
+不能把 384-GiB preflight 或返回的 PID 当成容量/完成保证。
+
+full 不是从 smoke 隐式 resume。每个 arm 从声明的 Base/SFT parent 开始。普通 `full --execute`
+仍要求输出目录为空；已占用目录只有以下两种显式恢复路径，且文件锁会拒绝与旧任务并发：
+
+- `full --execute --resume`：仅限 aligned full GRPO。tracker 必须指向 1–399 步的完整 checkpoint，
+  8 个 model shards、8 个 optimizer shards、8 个 `extra_state` RNG/学习率调度器分片、`data.pt`
+  和 HF 导出均存在且非空，配置/父模型一致；每个历史 attempt 也必须绑定声明的 Base/SFT parent。
+  veRL 据此恢复 model、optimizer、RNG、学习率调度器和 dataloader；只有 HF 权重不够。第 N 次 attempt 使用
+  `grpo_full.attempt_00N.log` 与 `grpo_full/attempts/attempt_00N/` 的 receipt/protector 文件，
+  best-protector 同时读取上一段验证历史。真实 optimizer restore 仍需 GPU 验证。
+- `restart --execute`：仅在没有 tracker 且没有任何数值 checkpoint 时允许，从 Base/SFT parent
+  重新训练。不会删除、移动或覆盖旧日志/receipt，也不会伪造中断步数；之前未保存的 optimizer
+  进度会丢失。如果存在 checkpoint，该命令拒绝并要求使用 `--resume`。
+
+成功完成时 completion receipt 记录所有 attempt 的 launch/log 哈希，保留旧的 final-attempt 字段。
+以上恢复操作都不能替代 smoke 审批，也不能用于 T5 SFT。若只是 Ray 心跳或 training step 暂停，
+先确认 GPU 进程与平台状态；不要在旧任务仍可能运行时 restart。
+
 T2 的 Base revision 若不能证明与上述固定 revision 相同，T1/T2 仍有初始化不可比限制。
 自有评分器、独立验证集、checkpoint 策略和标准 veRL loss/reduction 与 PR hybrid 实现的差异
 必须保留在报告中。训练量对齐不自动证明方法优势；最终 B6 结果仍需按统一评测协议完成。
+
+## 5. 后台监控与验收
+
+启动命令返回的 JSON 中，`status=running` 只表示 supervisor 尚存活；若启动后立刻退出则返回
+非零 return code。训练是否推进必须看真实 step 和 checkpoint，不能只看 Ray 心跳。可用下面的
+只读命令定位最近一次由本入口启动的 T1 supervisor（旧的前台任务没有这些文件）：
+
+```bash
+RUN=/inspire/hdd/global_user/mengweicheng-240108120092/lzy/fc-opd-storage/outputs/midterm-matched-grpo-20261125/own-runs/T1
+JOB="$(ls -dt "$RUN"/background/* | head -n 1)"
+cat "$JOB/pid.json"
+tail -F "$JOB/driver.log"
+# 退出后查看 return code；运行中该文件尚未生成。
+cat "$JOB/status.json"
+# 新策略第一个恢复点是 step 5；文件出现前不要宣称 checkpoint 已完成。
+ls -d "$RUN"/grpo_full/global_step_*
+cat "$RUN/grpo_full/latest_checkpointed_iteration.txt"
+df -h "$RUN"
+```
+
+GPU 实例验收依次检查：终端退出后 supervisor/训练仍存活、step 1 有真实 optimizer 指标、step 5
+完整保存并更新 tracker、step 50 才出现第一次 full validation、旧 attempt 文件未改变。若测试恢复，
+另需日志明确 `Resuming from .../global_step_N` 且从 N+1 推进。仅凭本地测试、进程启动、loss 有限或
+生成 checkpoint 目录，不能判定 400-step 训练或 optimizer resume 已成功。

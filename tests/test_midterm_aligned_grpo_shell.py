@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -19,7 +20,9 @@ def shell_assets(tmp_path: Path) -> dict:
     train_python.write_text("""#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["TRAIN_CALL_LOG"], "a", encoding="utf-8") as stream:
-    stream.write(json.dumps({"argv": sys.argv[1:], "pythonpath": os.environ.get("PYTHONPATH"), "offline": os.environ.get("HF_HUB_OFFLINE")}) + "\\n")
+    stream.write(json.dumps({"argv": sys.argv[1:], "pythonpath": os.environ.get("PYTHONPATH"), "offline": os.environ.get("HF_HUB_OFFLINE"), "lock_fd": os.environ.get("MIDTERM_LOCK_FD")}) + "\\n")
+if sys.argv[1] == "-m" and os.environ.get("REAL_BACKGROUND") == "1":
+    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """, encoding="utf-8")
     train_python.chmod(0o755)
     env = os.environ.copy()
@@ -83,8 +86,56 @@ def test_t1_dry_run_and_execute_use_real_own_pipeline(shell_assets: dict) -> Non
     assert recorded[0]["offline"] == "1"
 
     invoke(shell_assets, "T1", "smoke", "--execute")
-    execute = calls(shell_assets)[-1]["argv"]
-    assert "--execute" in execute
+    launch_record = calls(shell_assets)[-1]
+    execute = launch_record["argv"]
+    assert execute[:3] == ["-m", "dual_track_opd.midterm_rl.background", "launch"]
+    run = execute[execute.index("--") + 2:]
+    assert run[0] == str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")
+    assert "--execute" in run
+    assert launch_record["lock_fd"].isdigit()
+    assert field(execute, "--cwd") == str(DUAL_ROOT)
+    assert Path(field(execute, "--log")).is_relative_to(shell_assets["storage"])
+
+
+def test_real_shell_detaches_and_records_fake_training_exit(shell_assets: dict) -> None:
+    import time
+
+    shell_assets["env"]["REAL_BACKGROUND"] = "1"
+    shell_assets["env"]["PATH"] = f"{Path(sys.executable).parent}:{shell_assets['env']['PATH']}"
+    result = invoke(shell_assets, "T1", "smoke", "--execute")
+    receipt = json.loads(result.stdout)
+    status_path = Path(receipt["status_path"])
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not status_path.exists():
+        time.sleep(0.05)
+    status = json.loads(status_path.read_text())
+    assert status["returncode"] == 0
+    assert receipt["lock_fd_inherited"] is True
+    assert isinstance(receipt["pid"], int) and receipt["pid"] > 0
+    assert "BACKGROUND_RETURNCODE=0" in Path(receipt["log"]).read_text()
+    runner = [call for call in calls(shell_assets) if call["argv"][:1] == [str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")]][-1]
+    assert runner["argv"][1] == "run" and "--execute" in runner["argv"]
+
+
+def test_full_resume_restart_and_sft_recovery_guards(shell_assets: dict) -> None:
+    invoke(shell_assets, "T1", "full", "--execute", "--resume")
+    launch = calls(shell_assets)[-1]["argv"]
+    resumed = launch[launch.index("--") + 1:]
+    assert "--resume" in resumed and "--restart" not in resumed and "--execute" in resumed
+
+    invoke(shell_assets, "T1", "restart", "--execute")
+    launch = calls(shell_assets)[-1]["argv"]
+    restarted = launch[launch.index("--") + 1:]
+    assert "--restart" in restarted and "--resume" not in restarted and "--execute" in restarted
+    assert field(restarted[1:], "--mode") == "full"
+
+    before = len(calls(shell_assets))
+    result = invoke(shell_assets, "T5", "sft-full", "--execute", "--resume", check=False)
+    assert result.returncode != 0 and "not smoke, SFT, or restart" in result.stderr
+    assert len(calls(shell_assets)) == before
+    result = invoke(shell_assets, "T1", "restart", "--execute", "--resume", check=False)
+    assert result.returncode != 0 and "not smoke, SFT, or restart" in result.stderr
+    assert len(calls(shell_assets)) == before
 
 
 def test_t5_stage_graph_and_parent_paths(shell_assets: dict) -> None:
