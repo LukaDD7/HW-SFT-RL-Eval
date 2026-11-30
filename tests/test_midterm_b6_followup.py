@@ -11,6 +11,7 @@ import pytest
 
 from dual_track_opd.eval.midterm_b6_followup import (
     JOB_KIND,
+    _audit_repeat_command,
     STATUS_KIND,
     audit_b6_outputs,
     build_job,
@@ -97,7 +98,7 @@ for group_suffix, benchmark_ids, judge_policy in groups:
                     "--max-tokens", str(budget),
                 ]
             if phase == "smoke":
-                command += ["--limit", "8"]
+                command += ["--limit", "8.0"]
             commands.append(command)
             record = {
                 "benchmark_id": benchmark_id, "status": "completed",
@@ -433,6 +434,38 @@ def test_resume_smoke_rejects_checkpoint_mismatch(
     with pytest.raises(ValueError, match="resume identity mismatch"):
         run_job(job)
     assert [call["phase"] for call in assets.traces()] == ["smoke"]
+
+
+@pytest.mark.parametrize(
+    ("limits", "valid"),
+    [
+        (["8"], True),
+        (["8.0"], True),
+        (["8e0"], True),
+        ([], False),
+        (["7"], False),
+        (["8.5"], False),
+        (["nan"], False),
+        (["inf"], False),
+        (["not-a-number"], False),
+        (["8", "8.0"], False),
+    ],
+)
+def test_smoke_command_limit_requires_numeric_eight(limits: list[str], valid: bool) -> None:
+    command = [
+        "python", "-m", "lmms_eval", "--tasks", "gqa_v2", "--seed", "42",
+        "--gen_kwargs", "temperature=1.0,max_new_tokens=8192",
+    ]
+    for limit in limits:
+        command.extend(["--limit", limit])
+    spec = SimpleNamespace(
+        benchmark_id="gqa", runner="lmms_eval", task="gqa_v2", max_new_tokens=8192,
+    )
+    if valid:
+        _audit_repeat_command(command, spec, 0, "smoke")
+    else:
+        with pytest.raises(ValueError, match="exactly --limit 8"):
+            _audit_repeat_command(command, spec, 0, "smoke")
 
 
 @pytest.mark.parametrize(

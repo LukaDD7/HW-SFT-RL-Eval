@@ -674,7 +674,11 @@ def _audit_repeat_command(command: Any, spec: Any, repeat: int, phase: str) -> N
         raise ValueError(f"Wrong seed for {spec.benchmark_id} repeat {repeat}")
     limits = [command[index + 1] for index, part in enumerate(command[:-1]) if part == "--limit"]
     if phase == "smoke":
-        if limits != [str(SMOKE_ROWS)]:
+        try:
+            smoke_limit = float(limits[0]) if len(limits) == 1 else None
+        except ValueError:
+            smoke_limit = None
+        if smoke_limit != SMOKE_ROWS:
             raise ValueError(f"Smoke command does not have exactly --limit 8: {command}")
     elif limits:
         raise ValueError(f"Full command retains a sample limit: {command}")
