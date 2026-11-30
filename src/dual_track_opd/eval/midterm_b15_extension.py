@@ -76,6 +76,10 @@ LMMS_TASKS = {
     "mmvet": ("mmvet_offline",),
 }
 BLINK_FULL_ROWS = dict(zip(BLINK_TASKS, (117, 120, 132, 130, 150, 150, 133, 122, 124, 134, 139, 143, 172, 135)))
+LMMS_PARENT_TASKS = {
+    "blink": "blink_offline",
+    "mathvista": "mathvista_testmini_offline",
+}
 LMMS_FULL_ROWS = {
     "mmsi_bench": {"mmsi_bench_offline": 1000},
     "blink": BLINK_FULL_ROWS,
@@ -179,6 +183,17 @@ def output_directories(job: Mapping[str, Any], worker: WorkerSpec) -> list[Path]
     ]
 
 
+def phase_output_directories(job: Mapping[str, Any], worker: WorkerSpec, phase: str) -> list[Path]:
+    if phase not in {"smoke", "full"}:
+        raise ValueError(f"Unknown extension phase: {phase}")
+    suffix = "_smoke" if phase == "smoke" else ""
+    root = _absolute(job["paths"]["output_root"])
+    return [
+        root / f"{job['workers'][worker.name]['run_name']}{suffix}{group.suffix}"
+        for group in worker.groups
+    ]
+
+
 def build_job(args: argparse.Namespace) -> dict[str, Any]:
     hw_root = _absolute(args.hw_root)
     eval_root = _absolute(args.eval_root)
@@ -226,7 +241,7 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
                 for group in spec.groups
             ],
         }
-    return {
+    job = {
         "schema_version": 1,
         "kind": JOB_KIND,
         "job_id": job_id,
@@ -253,6 +268,172 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
             "eval_env": str(eval_env), "runner": str(runner), "config": str(config),
         },
     }
+    if args.resume_job_dir and not args.resume_smoke:
+        raise ValueError("--resume-job-dir requires --resume-smoke")
+    if args.resume_smoke:
+        job["resume_smoke"] = _bind_resume_job(eval_root, job, args.resume_job_dir)
+    return job
+
+
+def _canonical_command(job: Mapping[str, Any]) -> list[str]:
+    return [
+        "bash", job["paths"]["runner"], "--protocol", "project15-extension", "--think-mode", "auto",
+    ]
+
+
+def _process_benchmark_environment(environment: Mapping[str, str]) -> dict[str, str | None]:
+    return {
+        key: environment.get(key) for key in (
+            "EVAL_CKPT", "EVAL_RUN_NAME", "DTOPD_EVAL_ROOT", "EVAL_SMOKE", "SFT_RL_SMOKE",
+            "EVAL_LIMIT", "SFT_RL_LIMIT", "SFT_RL_BENCHMARKS", "SFT_RL_JUDGE_BENCHMARKS",
+            "SFT_RL_EVAL_CONFIG", "HF_HUB_OFFLINE", "HW_EVAL_JUDGED_SIDECAR_WORKER",
+        )
+    }
+
+
+def _resume_source_candidates(eval_root: Path, job: Mapping[str, Any]) -> list[Path]:
+    root = eval_root / "b15_extension_jobs"
+    if not root.is_dir():
+        return []
+    candidates = []
+    for source_dir in sorted(root.iterdir()):
+        job_path = source_dir / "job.json"
+        status_path = source_dir / "status.json"
+        if source_dir.is_symlink() or not source_dir.is_dir() or not job_path.is_file() or not status_path.is_file():
+            continue
+        source = _load_json(job_path)
+        status = _load_json(status_path)
+        returncode = status.get("returncode")
+        if (
+            source.get("kind") == JOB_KIND
+            and source.get("schema_version") == 1
+            and not source.get("resume_smoke")
+            and source.get("task") == job["task"]
+            and source.get("source_job_path") == job["source_job_path"]
+            and source.get("source_job_sha256") == job["source_job_sha256"]
+            and _absolute(source.get("job_dir", "")) == source_dir
+            and status.get("kind") == STATUS_KIND
+            and status.get("status") == "exited"
+            and _absolute(status.get("job_dir", "")) == source_dir
+            and not isinstance(returncode, bool)
+            and isinstance(returncode, int)
+            and returncode != 0
+        ):
+            candidates.append(source_dir)
+    return candidates
+
+
+def _build_resume_binding(
+    job: Mapping[str, Any], source_dir: Path, *, require_empty_full: bool = True,
+) -> dict[str, Any]:
+    eval_root = _absolute(job["paths"]["eval_root"])
+    if source_dir != eval_root / "b15_extension_jobs" / source_dir.name:
+        raise ValueError(f"Resume job is outside the expected output root: {source_dir}")
+    source_path = source_dir / "job.json"
+    status_path = source_dir / "status.json"
+    source = _load_json(source_path)
+    status = _load_json(status_path)
+    returncode = status.get("returncode")
+    if (
+        source.get("kind") != JOB_KIND
+        or source.get("schema_version") != 1
+        or source.get("resume_smoke")
+        or _absolute(source.get("job_dir", "")) != source_dir
+        or status.get("kind") != STATUS_KIND
+        or status.get("status") != "exited"
+        or _absolute(status.get("job_dir", "")) != source_dir
+        or isinstance(returncode, bool)
+        or not isinstance(returncode, int)
+        or returncode == 0
+    ):
+        raise ValueError(f"Resume source is not a terminal failed original B15 job: {source_dir}")
+    for key in (
+        "task", "role", "source_job_path", "source_job_sha256", "source_job", "checkpoint",
+        "protocol", "think_mode", "repeat_count", "seeds", "temperature", "benchmarks",
+        "excluded_benchmarks", "result_boundary", "workers", "paths",
+    ):
+        if source.get(key) != job.get(key):
+            raise ValueError(f"Resume source differs in {key}: {source_dir}")
+    workers = {}
+    for name in ("mmsi_blink", "math_judged"):
+        worker = _worker_spec(job, name)
+        source_worker_dir = source_dir / "workers" / name
+        process_path = source_worker_dir / "smoke_process.json"
+        log_path = source_worker_dir / "smoke.log"
+        validation_path = source_worker_dir / "smoke_validation.json"
+        process = _load_json(process_path)
+        validation = _load_json(validation_path)
+        expected_environment = worker_environment(job, worker, "smoke")
+        if (
+            process.get("kind") != "midterm_b15_extension_process"
+            or process.get("worker") != name
+            or process.get("phase") != "smoke"
+            or process.get("returncode") != 0
+            or process.get("command") != _canonical_command(job)
+            or _absolute(process.get("cwd", "")) != _absolute(job["paths"]["hw_root"])
+            or process.get("resources") != dict(worker.resources)
+            or process.get("benchmark_environment") != _process_benchmark_environment(expected_environment)
+            or _absolute(process.get("log", "")) != log_path
+            or validation.get("status") != "FAIL"
+            or validation.get("kind") != "midterm_b15_extension_result_audit"
+            or validation.get("worker") != name
+            or validation.get("phase") != "smoke"
+        ):
+            raise ValueError(f"Resume smoke process/evidence does not match the current job: {process_path}")
+        for path in phase_output_directories(job, worker, "smoke"):
+            if path.is_symlink() or not path.is_dir():
+                raise ValueError(f"Reused smoke output is missing or unsafe: {path}")
+        for path in (
+            *(phase_output_directories(job, worker, "full") if require_empty_full else []),
+            source_worker_dir / "full_process.json",
+            source_worker_dir / "full.log",
+            source_worker_dir / "full_validation.json",
+        ):
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"Refusing to resume after full evaluation started: {path}")
+        workers[name] = {
+            "process": _file_record(process_path),
+            "log": _file_record(log_path),
+            "failed_validation": _file_record(validation_path),
+        }
+    return {
+        "kind": "midterm_b15_extension_smoke_resume",
+        "job_dir": str(source_dir),
+        "job": _file_record(source_path),
+        "status": _file_record(status_path),
+        "workers": workers,
+    }
+
+
+def _bind_resume_job(
+    eval_root: Path, job: Mapping[str, Any], explicit: str | None,
+) -> dict[str, Any]:
+    if explicit:
+        source_dir = _absolute(explicit)
+    else:
+        candidates = _resume_source_candidates(eval_root, job)
+        if len(candidates) != 1:
+            raise ValueError(
+                f"Expected exactly one failed original {job['task']} B15 smoke job for the bound source, "
+                f"found {len(candidates)}; use --resume-job-dir to select it explicitly"
+            )
+        source_dir = candidates[0]
+    return _build_resume_binding(job, source_dir)
+
+
+def _validate_resume_smoke(job: Mapping[str, Any], worker_name: str | None = None) -> dict[str, Any]:
+    binding = job.get("resume_smoke")
+    if not isinstance(binding, dict) or binding.get("kind") != "midterm_b15_extension_smoke_resume":
+        raise ValueError("Job has no valid smoke-resume binding")
+    source_dir = _absolute(binding.get("job_dir", ""))
+    expected = _build_resume_binding(job, source_dir, require_empty_full=worker_name is None)
+    if binding != expected:
+        raise ValueError(f"Reused smoke evidence or hashes changed: {source_dir}")
+    names = ("mmsi_blink", "math_judged") if worker_name is None else (worker_name,)
+    return {
+        name: audit_worker_outputs(job, name, "smoke", job["checkpoint"])
+        for name in names
+    }
 
 
 def _worker_spec(job: Mapping[str, Any], name: str) -> WorkerSpec:
@@ -269,17 +450,19 @@ def _worker_spec(job: Mapping[str, Any], name: str) -> WorkerSpec:
 
 
 def plan_summary(job: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    result = {
         "status": "planned", "executed": False, "kind": JOB_KIND,
         "task": job["task"], "role": job["role"],
         "source_job": job["source_job_path"], "checkpoint": job["checkpoint"],
         "benchmarks": job["benchmarks"], "excluded_benchmarks": job["excluded_benchmarks"],
         "result_boundary": job["result_boundary"], "workers": job["workers"],
         "job_dir": job["job_dir"], "output_root": job["paths"]["output_root"],
-        "command": [
-            "bash", job["paths"]["runner"], "--protocol", "project15-extension", "--think-mode", "auto",
-        ],
+        "resume_smoke": bool(job.get("resume_smoke")),
+        "command": _canonical_command(job),
     }
+    if job.get("resume_smoke"):
+        result["resume_source_job"] = job["resume_smoke"]["job_dir"]
+    return result
 
 
 def launch_job(job: Mapping[str, Any]) -> dict[str, Any]:
@@ -289,10 +472,13 @@ def launch_job(job: Mapping[str, Any]) -> dict[str, Any]:
     if job_dir.exists() or job_dir.is_symlink():
         raise FileExistsError(f"Refusing to overwrite extension job: {job_dir}")
     output_root = _absolute(job["paths"]["output_root"])
-    for name in job["workers"]:
-        for path in output_directories(job, _worker_spec(job, name)):
-            if path.exists() or path.is_symlink():
-                raise FileExistsError(f"Refusing to overwrite extension output: {path}")
+    if job.get("resume_smoke"):
+        _validate_resume_smoke(job)
+    else:
+        for name in job["workers"]:
+            for path in output_directories(job, _worker_spec(job, name)):
+                if path.exists() or path.is_symlink():
+                    raise FileExistsError(f"Refusing to overwrite extension output: {path}")
     eval_root = _absolute(job["paths"]["eval_root"])
     eval_root.mkdir(parents=True, exist_ok=True)
     lock_fd = os.open(eval_root / "b15_extension.lock", os.O_CREAT | os.O_RDWR, 0o600)
@@ -301,6 +487,8 @@ def launch_job(job: Mapping[str, Any]) -> dict[str, Any]:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("Another Project15 extension supervisor is running") from error
+        if job.get("resume_smoke"):
+            _validate_resume_smoke(job)
         job_dir.mkdir(parents=True, exist_ok=False)
         _write_json(job_dir / "job.json", job)
         command = [
@@ -438,15 +626,23 @@ def _direct_metric(value: Any, metric: str) -> float:
 
 def _audit_group_aggregation(result: Mapping[str, Any], benchmark_id: str, path: Path) -> list[float]:
     children = LMMS_TASKS[benchmark_id]
+    parent = LMMS_PARENT_TASKS[benchmark_id]
     results = result.get("results")
-    if not isinstance(results, dict) or set(results) != set(children):
-        raise ValueError(f"{benchmark_id} result does not contain exactly its child tasks: {path}")
+    if not isinstance(results, dict) or set(results) != {parent, *children}:
+        raise ValueError(f"{benchmark_id} result does not contain exactly its declared parent and child tasks: {path}")
+    group_subtasks = result.get("group_subtasks")
+    if (
+        not isinstance(group_subtasks, dict)
+        or set(group_subtasks) != {parent}
+        or group_subtasks[parent] != list(children)
+    ):
+        raise ValueError(f"{benchmark_id} group_subtasks differ from its declared ordered children: {path}")
     child_values = [_direct_metric(results.get(task), "blink_acc" if benchmark_id == "blink" else "llm_as_judge_eval") for task in children]
     if benchmark_id == "blink":
         groups = result.get("groups")
-        if not isinstance(groups, dict) or set(groups) != {"blink_offline"}:
+        if not isinstance(groups, dict) or set(groups) != {parent}:
             raise ValueError(f"BLINK macro group is missing or unexpected: {path}")
-        macro = _direct_metric(groups["blink_offline"], "blink_acc")
+        macro = _direct_metric(groups[parent], "blink_acc")
         if not math.isclose(macro, fmean(child_values), rel_tol=0.0, abs_tol=1e-12):
             raise ValueError(f"BLINK group is not the equal-weight mean of its 14 subtasks: {path}")
     return child_values
@@ -555,9 +751,7 @@ def _run_worker_phase(job: Mapping[str, Any], worker: WorkerSpec, phase: str) ->
     _verify_source(job)
     worker_dir = Path(job["job_dir"]) / "workers" / worker.name
     _progress(worker_dir, f"RUNNING_{phase.upper()}", checkpoint=job["checkpoint"])
-    command = [
-        "bash", job["paths"]["runner"], "--protocol", "project15-extension", "--think-mode", "auto",
-    ]
+    command = _canonical_command(job)
     environment = worker_environment(job, worker, phase)
     log_path = worker_dir / f"{phase}.log"
     started_at = _utc_now()
@@ -570,13 +764,7 @@ def _run_worker_phase(job: Mapping[str, Any], worker: WorkerSpec, phase: str) ->
     _write_json(worker_dir / f"{phase}_process.json", {
         "kind": "midterm_b15_extension_process", "worker": worker.name, "phase": phase,
         "command": command, "cwd": job["paths"]["hw_root"], "resources": dict(worker.resources),
-        "benchmark_environment": {
-            key: environment.get(key) for key in (
-                "EVAL_CKPT", "EVAL_RUN_NAME", "DTOPD_EVAL_ROOT", "EVAL_SMOKE", "SFT_RL_SMOKE",
-                "EVAL_LIMIT", "SFT_RL_LIMIT", "SFT_RL_BENCHMARKS", "SFT_RL_JUDGE_BENCHMARKS",
-                "SFT_RL_EVAL_CONFIG", "HF_HUB_OFFLINE", "HW_EVAL_JUDGED_SIDECAR_WORKER",
-            )
-        },
+        "benchmark_environment": _process_benchmark_environment(environment),
         "log": str(log_path), "started_at_utc": started_at, "finished_at_utc": _utc_now(),
         "returncode": completed.returncode,
     })
@@ -597,12 +785,42 @@ def _run_worker_phase(job: Mapping[str, Any], worker: WorkerSpec, phase: str) ->
     return audit
 
 
+def _reuse_worker_smoke(job: Mapping[str, Any], worker: WorkerSpec) -> dict[str, Any]:
+    audits = _validate_resume_smoke(job, worker.name)
+    audit = audits[worker.name]
+    worker_dir = Path(job["job_dir"]) / "workers" / worker.name
+    binding = job["resume_smoke"]
+    source = binding["workers"][worker.name]
+    _progress(
+        worker_dir, "SMOKE_REUSED", checkpoint=job["checkpoint"],
+        resume_source_job=binding["job_dir"],
+    )
+    _write_json(worker_dir / "smoke_validation.json", {
+        **audit,
+        "reused": True,
+        "resume_source_job": binding["job"],
+        "resume_source_status": binding["status"],
+        "process": source["process"]["path"],
+        "process_record": source["process"],
+        "log": source["log"],
+        "failed_validation": source["failed_validation"],
+    })
+    print(f"B15_{worker.name}_SMOKE_REUSED_AUDIT=PASS", flush=True)
+    return audit
+
+
 def run_worker(job: Mapping[str, Any], worker_name: str) -> dict[str, Any]:
     worker = _worker_spec(job, worker_name)
-    for path in output_directories(job, worker):
-        if path.exists() or path.is_symlink():
-            raise FileExistsError(f"Refusing to mix with existing extension output: {path}")
-    smoke = _run_worker_phase(job, worker, "smoke")
+    if job.get("resume_smoke"):
+        for path in phase_output_directories(job, worker, "full"):
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"Refusing to mix with existing full extension output: {path}")
+        smoke = _reuse_worker_smoke(job, worker)
+    else:
+        for path in output_directories(job, worker):
+            if path.exists() or path.is_symlink():
+                raise FileExistsError(f"Refusing to mix with existing extension output: {path}")
+        smoke = _run_worker_phase(job, worker, "smoke")
     full = _run_worker_phase(job, worker, "full")
     _progress(Path(job["job_dir"]) / "workers" / worker.name, "COMPLETED", checkpoint=job["checkpoint"])
     return {
@@ -665,6 +883,8 @@ def build_parser() -> argparse.ArgumentParser:
         subparser.add_argument("--eval-env", type=Path, required=True)
         subparser.add_argument("--followup-job-dir")
         subparser.add_argument("--job-id")
+        subparser.add_argument("--resume-smoke", action="store_true")
+        subparser.add_argument("--resume-job-dir")
     supervisor = subparsers.add_parser("supervise")
     supervisor.add_argument("--job-dir", type=Path, required=True)
     return parser

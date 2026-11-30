@@ -30,8 +30,13 @@ GPU6:8006 and local judge GPU7:8007. VQA-v2, DynaMath and ViewSpatial are exclud
 Results do not alter the original seven-task B6 manifest or score. MV-MATH is diagnostic.
 
   bash scripts/hpc/run_midterm_b15_extension.sh T1 --execute
+  bash scripts/hpc/run_midterm_b15_extension.sh T1 --resume-smoke --execute
 
 Both workers start in parallel and independently require smoke audits before full.
+--resume-smoke selects the unique failed original job bound to the active B6 source,
+reaudits and reuses its two successful smoke subprocesses, then creates a new job
+for full only. Use --resume-job-dir PATH to disambiguate. It never overwrites or
+resumes partial full outputs; existing full output is rejected.
 The command returns after starting a detached supervisor; this does not mean Eval finished.
 Remove --execute for a non-launching plan. Do not add nohup, &, or disown.
 EOF
@@ -52,6 +57,8 @@ shift
 EXECUTE=0
 FOLLOWUP_JOB_DIR=""
 JOB_ID=""
+RESUME_SMOKE=0
+RESUME_JOB_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --execute) EXECUTE=1; shift ;;
@@ -63,6 +70,12 @@ while [[ $# -gt 0 ]]; do
     --job-id)
       [[ $# -ge 2 ]] || die "--job-id needs a value"
       JOB_ID="$2"
+      shift 2
+      ;;
+    --resume-smoke) RESUME_SMOKE=1; shift ;;
+    --resume-job-dir)
+      [[ $# -ge 2 ]] || die "--resume-job-dir needs a path"
+      RESUME_JOB_DIR="$2"
       shift 2
       ;;
     -h|--help) usage; exit 0 ;;
@@ -79,6 +92,12 @@ if [[ -n "$FOLLOWUP_JOB_DIR" ]]; then
 fi
 if [[ -n "$JOB_ID" ]]; then
   ARGS+=(--job-id "$JOB_ID")
+fi
+if [[ "$RESUME_SMOKE" == "1" ]]; then
+  ARGS+=(--resume-smoke)
+fi
+if [[ -n "$RESUME_JOB_DIR" ]]; then
+  ARGS+=(--resume-job-dir "$RESUME_JOB_DIR")
 fi
 if [[ "$EXECUTE" == "1" ]]; then
   ACTION=launch

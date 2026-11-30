@@ -9,10 +9,13 @@ import pytest
 
 from lmms_eval import utils as lmms_utils
 
+import dual_track_opd.eval.midterm_b15_extension as extension
 from dual_track_opd.eval.midterm_b15_extension import (
     BLINK_TASKS,
     EXTENSION_BENCHMARKS,
     JOB_KIND,
+    LMMS_TASKS,
+    _audit_group_aggregation,
     audit_worker_outputs,
     build_job,
     launch_job,
@@ -141,9 +144,13 @@ for group_index, benchmark_ids in enumerate(groups):
                         "gen_kwargs": f"temperature=1.0,max_new_tokens={budget}",
                     },
                 }
+                if benchmark_id in {"blink", "mathvista"}:
+                    parent = "blink_offline" if benchmark_id == "blink" else "mathvista_testmini_offline"
+                    results[parent] = {}
+                    result["group_subtasks"] = {parent: list(tasks)}
                 if benchmark_id == "blink":
                     result["groups"] = {"blink_offline": {
-                        "blink_acc,none": fmean(row["blink_acc,none"] for row in results.values())
+                        "blink_acc,none": fmean(results[task]["blink_acc,none"] for task in tasks)
                     }}
                 (result_dir / "results.json").write_text(json.dumps(result), encoding="utf-8")
         records.append({
@@ -206,13 +213,16 @@ def extension_assets(assets: FollowupAssets, monkeypatch: pytest.MonkeyPatch) ->
     return assets, source, checkpoint
 
 
-def extension_job(assets: FollowupAssets, source: dict, job_id: str = "extension-test", **resources: str) -> dict:
+def extension_job(
+    assets: FollowupAssets, source: dict, job_id: str = "extension-test",
+    resume_smoke: bool = False, resume_job_dir: str | None = None, **resources: str,
+) -> dict:
     from types import SimpleNamespace
 
     return build_job(SimpleNamespace(
         task="T1", hw_root=assets.hw, eval_root=assets.eval_root, eval_env=assets.eval_env,
         followup_job_dir=str(Path(source["job_dir"])), job_id=job_id,
-        environment=resources,
+        environment=resources, resume_smoke=resume_smoke, resume_job_dir=resume_job_dir,
     ))
 
 
@@ -251,6 +261,43 @@ def test_extension_suite_is_separate_and_excludes_unselected_tasks() -> None:
     }
     original = load_suite(ROOT / "configs/eval/project_vision_opd.yaml")
     assert len(original.profiles["all"]) == 15
+
+
+@pytest.mark.parametrize(
+    ("benchmark_id", "parent", "metric"),
+    (
+        ("blink", "blink_offline", "blink_acc"),
+        ("mathvista", "mathvista_testmini_offline", "llm_as_judge_eval"),
+    ),
+)
+def test_group_results_require_exact_parent_and_ordered_children(
+    benchmark_id: str, parent: str, metric: str,
+) -> None:
+    children = LMMS_TASKS[benchmark_id]
+    results = {task: {metric + ",none": 0.5} for task in children}
+    results[parent] = {}
+    original = {
+        "results": results,
+        "group_subtasks": {parent: list(children)},
+    }
+    if benchmark_id == "blink":
+        original["groups"] = {parent: {"blink_acc,none": 0.5}}
+    assert _audit_group_aggregation(original, benchmark_id, Path("results.json")) == [0.5] * len(children)
+
+    missing_parent = json.loads(json.dumps(original))
+    del missing_parent["results"][parent]
+    with pytest.raises(ValueError, match="declared parent and child tasks"):
+        _audit_group_aggregation(missing_parent, benchmark_id, Path("results.json"))
+
+    extra_result = json.loads(json.dumps(original))
+    extra_result["results"]["unexpected"] = {}
+    with pytest.raises(ValueError, match="declared parent and child tasks"):
+        _audit_group_aggregation(extra_result, benchmark_id, Path("results.json"))
+
+    wrong_children = json.loads(json.dumps(original))
+    wrong_children["group_subtasks"][parent] = list(reversed(children))
+    with pytest.raises(ValueError, match="declared ordered children"):
+        _audit_group_aggregation(wrong_children, benchmark_id, Path("results.json"))
 
 
 def test_canonical_extension_defaults_and_worker_overrides(tmp_path: Path) -> None:
@@ -334,6 +381,122 @@ def test_real_bash_launches_two_parallel_audited_workers(
     assert (Path(source["job_dir"]) / "job.json").read_bytes() == source_before
     with pytest.raises(FileExistsError, match="Refusing to overwrite extension job"):
         launch_job(job)
+
+
+def make_failed_smoke_job(
+    assets: FollowupAssets, source: dict, monkeypatch: pytest.MonkeyPatch, job_id: str,
+) -> dict:
+    job = extension_job(assets, source, job_id)
+    write_json(Path(job["job_dir"]) / "job.json", job)
+    original_audit = extension.audit_worker_outputs
+
+    def fail_smoke_audit(job: dict, worker_name: str, phase: str, checkpoint: str) -> dict:
+        if phase == "smoke":
+            raise ValueError("injected post-smoke audit failure")
+        return original_audit(job, worker_name, phase, checkpoint)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(extension, "audit_worker_outputs", fail_smoke_audit)
+        assert extension.supervise_job(Path(job["job_dir"])) == 1
+    return job
+
+
+def test_real_bash_resume_reuses_only_audited_smoke(
+    extension_assets: tuple[FollowupAssets, dict, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assets, source, checkpoint = extension_assets
+    original = make_failed_smoke_job(assets, source, monkeypatch, "original-audit-failure")
+    original_dir = Path(original["job_dir"])
+    assert [trace["phase"] for trace in assets.traces()] == ["smoke", "smoke"]
+    assert json.loads((original_dir / "status.json").read_text(encoding="utf-8"))["returncode"] == 1
+
+    candidate = extension_job(
+        assets, source, "hash-check", resume_smoke=True, resume_job_dir=str(original_dir),
+    )
+    smoke_log = Path(candidate["resume_smoke"]["workers"]["mmsi_blink"]["log"]["path"])
+    original_log = smoke_log.read_bytes()
+    try:
+        with smoke_log.open("ab") as stream:
+            stream.write(b"changed-after-binding\n")
+        with pytest.raises(ValueError, match="evidence or hashes changed"):
+            launch_job(candidate)
+        assert not Path(candidate["job_dir"]).exists()
+    finally:
+        smoke_log.write_bytes(original_log)
+
+    evidence_paths = [original_dir / "job.json", original_dir / "status.json"]
+    for name in ("mmsi_blink", "math_judged"):
+        evidence_paths.extend(
+            original_dir / "workers" / name / filename
+            for filename in ("smoke_process.json", "smoke.log", "smoke_validation.json")
+        )
+    evidence_before = {path: path.read_bytes() for path in evidence_paths}
+
+    env = shell_environment(assets)
+    plan_result = subprocess.run(
+        ["bash", str(SCRIPT), "T1", "--resume-smoke", "--job-id", "resume-plan"],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=30,
+    )
+    assert plan_result.returncode == 0, plan_result.stdout + plan_result.stderr
+    plan = json.loads(plan_result.stdout)
+    assert plan["executed"] is False and plan["resume_smoke"] is True
+    assert plan["resume_source_job"] == str(original_dir)
+    assert not Path(plan["job_dir"]).exists()
+
+    launch_result = subprocess.run(
+        ["bash", str(SCRIPT), "T1", "--resume-smoke", "--execute", "--job-id", "resumed-test"],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=30,
+    )
+    assert launch_result.returncode == 0, launch_result.stdout + launch_result.stderr
+    launch = json.loads(launch_result.stdout)
+    assert launch["executed"] is True and launch["resume_smoke"] is True
+    resumed_dir = Path(launch["job_dir"])
+    status = wait_for_terminal(resumed_dir)
+    assert status["returncode"] == 0, status
+    assert set(status["result"]["metrics"]) == set(EXTENSION_BENCHMARKS)
+    traces = assets.traces()
+    assert len(traces) == 4
+    assert [trace["phase"] for trace in traces] == ["smoke", "smoke", "full", "full"]
+    resumed_job = json.loads((resumed_dir / "job.json").read_text(encoding="utf-8"))
+    assert resumed_job["checkpoint"] == checkpoint
+    assert resumed_job["resume_smoke"]["job_dir"] == str(original_dir)
+    for name in ("mmsi_blink", "math_judged"):
+        worker_dir = resumed_dir / "workers" / name
+        assert not (worker_dir / "smoke_process.json").exists()
+        validation = json.loads((worker_dir / "smoke_validation.json").read_text(encoding="utf-8"))
+        assert validation["status"] == "PASS" and validation["reused"] is True
+        assert validation["process"] == str(original_dir / "workers" / name / "smoke_process.json")
+        assert validation["log"]["path"] == str(original_dir / "workers" / name / "smoke.log")
+        assert validation["process_record"] == resumed_job["resume_smoke"]["workers"][name]["process"]
+        full_validation = json.loads((worker_dir / "full_validation.json").read_text(encoding="utf-8"))
+        assert full_validation["status"] == "PASS" and full_validation["phase"] == "full"
+    assert all(path.read_bytes() == before for path, before in evidence_before.items())
+
+    blocked = subprocess.run(
+        ["bash", str(SCRIPT), "T1", "--resume-smoke", "--job-id", "must-not-overwrite-full"],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=30,
+    )
+    assert blocked.returncode == 2
+    assert "Refusing to resume after full evaluation started" in blocked.stderr
+    assert not (assets.eval_root / "b15_extension_jobs/must-not-overwrite-full").exists()
+
+
+def test_resume_requires_one_unique_failed_original_job(
+    extension_assets: tuple[FollowupAssets, dict, str],
+) -> None:
+    assets, source, _ = extension_assets
+    with pytest.raises(ValueError, match="found 0"):
+        extension_job(assets, source, "no-resume-source", resume_smoke=True)
+    for job_id in ("failed-one", "failed-two"):
+        job = extension_job(assets, source, job_id)
+        job_dir = Path(job["job_dir"])
+        write_json(job_dir / "job.json", job)
+        write_json(job_dir / "status.json", {
+            "kind": "midterm_b15_extension_status", "status": "exited",
+            "job_dir": str(job_dir), "returncode": 1,
+        })
+    with pytest.raises(ValueError, match="found 2"):
+        extension_job(assets, source, "ambiguous-resume", resume_smoke=True)
 
 
 def test_smoke_failure_never_starts_that_workers_full(

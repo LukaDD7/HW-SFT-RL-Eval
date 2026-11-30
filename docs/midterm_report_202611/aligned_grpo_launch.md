@@ -355,8 +355,17 @@ values 与算术平均，并保留 `completion_gated_rows` 和 `judge_unparsed_o
 └── b15_extension/<worker_run_name>[_smoke]_{nojudge,judged}/...
 ```
 
-Server 日志位于各 worker 的 `server_logs/`。已有 job/output 会拒绝覆盖，初版不提供自动 resume；失败时先保留
-并检查对应现场，不要删除输出后反复启动。命令返回 `status=running` 只说明后台 supervisor 已启动，
-不是 Eval 完成。技术终点要求 `status.json.returncode=0` 且两个 worker 的 `full_validation.json`
-均为 PASS。正式报告仍须另做原始样本完整性、错误样本、judge 有效性和 truncation 审查，并在表中
-把“原 B6 七项”和“这五项独立扩展”分开呈现。
+Server 日志位于各 worker 的 `server_logs/`。已有 job/output 会拒绝覆盖，失败时先保留并检查对应现场，
+不要删除输出后反复启动。若原 job 已终止、两个 smoke 子进程均为 0 且 full 从未开始，可运行：
+
+```bash
+bash /inspire/hdd/global_user/mengweicheng-240108120092/lzy/projects/HW-SFT-RL-Eval/scripts/hpc/run_midterm_b15_extension.sh T1 --resume-smoke --execute
+```
+
+该入口自动选择绑定当前 B6 source 的唯一原始失败 job；有歧义时用 `--resume-job-dir PATH` 显式指定。
+它核对 checkpoint、run names、worker 资源配置和原 process/log 哈希，在启动前及 worker 内重新审计真实
+smoke，然后创建新 job 和 `reused=true` 的 smoke validation，仅执行 full，不重新运行 smoke。旧 status/log
+保持不变。任何 full 输出或原 full 执行证据存在都会拒绝恢复；full 仍禁止覆盖或续跑。去掉 `--execute`
+可做不启动进程的检查。命令返回 `status=running` 只说明后台 supervisor 已启动，不是 Eval 完成。
+技术终点要求 `status.json.returncode=0` 且两个 worker 的 `full_validation.json` 均为 PASS。正式报告仍须另做
+原始样本完整性、错误样本、judge 有效性和 truncation 审查，并在表中把“原 B6 七项”和“这五项独立扩展”分开呈现。
