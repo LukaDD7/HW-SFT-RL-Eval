@@ -788,13 +788,20 @@ def _audit_remi(run_dir: Path, phase: str) -> dict[str, Any]:
     return {"mode": "exact", "row_counts": replay_rows, "mean": mean}
 
 
-def audit_b6_outputs(job: Mapping[str, Any], phase: str, checkpoint: str) -> dict[str, Any]:
+def audit_b6_outputs(
+    job: Mapping[str, Any], phase: str, checkpoint: str, *, only_group: str | None = None,
+) -> dict[str, Any]:
+    selected_groups = GROUPS
+    if only_group is not None:
+        selected_groups = tuple(group for group in GROUPS if group.name == only_group)
+        if not selected_groups:
+            raise ValueError(f"Unknown B6 evaluation group: {only_group}")
     base = job["eval"]["run_name"] + ("_smoke" if phase == "smoke" else "")
     root = Path(job["paths"]["eval_root"])
     expected_checkpoint = _absolute(checkpoint)
     groups = []
     all_metrics = {}
-    for group in GROUPS:
+    for group in selected_groups:
         from .benchmark_suite import load_suite
 
         config_path = Path(job["paths"]["hw_root"]) / group.config
@@ -868,8 +875,8 @@ def audit_b6_outputs(job: Mapping[str, Any], phase: str, checkpoint: str) -> dic
             "manifest": _file_record(manifest_path),
             "benchmarks": benchmark_audits,
         })
-    if set(all_metrics) != {benchmark for group in GROUPS for benchmark in group.benchmarks}:
-        raise ValueError(f"Not all seven B6 metrics were produced: {sorted(all_metrics)}")
+    if set(all_metrics) != {benchmark for group in selected_groups for benchmark in group.benchmarks}:
+        raise ValueError(f"Not all requested B6 metrics were produced: {sorted(all_metrics)}")
     return {
         "status": "PASS",
         "kind": "midterm_b6_result_audit",

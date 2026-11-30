@@ -291,3 +291,23 @@ B6 的四轮采样与各任务 token 预算也不变。canonical preflight 会�
 `bash scripts/hpc/run_midterm_grpo_eval_followup.sh T1 --execute --resume-smoke`。该显式分支先核验
 已有 manifest 的 run name、checkpoint、七项分组、四轮和采样协议，再调用 canonical 自带的 resume；
 不删除已完成结果。full 输出仍禁止续跑或混入，首次运行及不加该参数时的 no-overwrite 行为不变。
+
+### 空闲 GPU 并行 judged 组
+
+当一个 follow-up 已进入 full、且仍在运行 no-judge 任务时，可在同一个 GPU 实例另开终端执行：
+
+```bash
+bash scripts/hpc/run_midterm_b6_judged_sidecar.sh T1 --execute
+```
+
+该命令只并行运行 **MMBench + MathVerse**，不包含 VQA-v2，也不会停止或重启正在运行的 MindCube。
+默认使用学生模型 GPU3:8003、judge GPU4:8004，与主线的 GPU0/1/2 和端口 8000/8001/8002 隔离；
+模型、judge、数据集和离线环境沿用绑定的 follow-up，不需要手动 export。去掉 `--execute` 仅查看计划。
+
+sidecar 启动时要求唯一匹配的 `RUNNING_FULL` follow-up、已通过的 training/smoke 审计以及不存在的 full
+judged 输出目录，并绑定同一 checkpoint、run name、seeds 42–45、temperature 1.0 和完整分母。
+它使用独立后台 job/server 日志；完成后先审计 MMBench/MathVerse 的四轮命令、返回码、样本数和 summary，
+再写入不可覆盖的 `sidecar_handoff.json`。原主线进入 judged 阶段时通过 `.b6_sidecars/` 的文件锁等待，
+只接管已审计的完整结果并跳过重复生成；sidecar 失败或结果不完整会保持失败，不会并行写同一 manifest。
+sidecar 自身返回码为 0 只代表 judged 分组和交接完成，七项 B6 仍以原 follow-up 的最终 full 审计及后续
+truncation/样本审核为准。

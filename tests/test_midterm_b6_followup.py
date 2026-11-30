@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dual_track_opd.eval.benchmark_suite import _adopt_completed_judged_sidecar, run_suite
 from dual_track_opd.eval.midterm_b6_followup import (
     JOB_KIND,
     _audit_repeat_command,
@@ -18,13 +19,18 @@ from dual_track_opd.eval.midterm_b6_followup import (
     launch_job,
     run_job,
 )
+from dual_track_opd.eval.midterm_b6_judged_sidecar import (
+    build_job as build_sidecar_job,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/hpc/run_midterm_grpo_eval_followup.sh"
+SIDECAR_SCRIPT = ROOT / "scripts/hpc/run_midterm_b6_judged_sidecar.sh"
 
 
 FAKE_RUNNER = r'''
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,7 +48,8 @@ record = {
             "SFT_RL_SMOKE", "EVAL_LIMIT", "SFT_RL_LIMIT", "EVAL_THINK_MODE",
             "SFT_RL_THINK_MODE", "HF_HUB_OFFLINE", "EVAL_GPU",
             "EVAL_V2_SECOND_GPU", "EVAL_JUDGE_GPU", "EVAL_PORT",
-            "EVAL_V2_SECOND_PORT", "EVAL_JUDGE_PORT",
+            "EVAL_V2_SECOND_PORT", "EVAL_JUDGE_PORT", "SFT_RL_BENCHMARKS",
+            "SFT_RL_JUDGE_BENCHMARKS", "HW_EVAL_LOG_DIR", "HW_EVAL_JUDGED_SIDECAR_WORKER",
         )
     },
 }
@@ -50,7 +57,11 @@ with trace.open("a", encoding="utf-8") as stream:
     stream.write(json.dumps(record) + "\n")
 if os.environ.get("FAKE_RUNNER_FAIL_PHASE") == phase:
     raise SystemExit(17)
-assert sys.argv[1:] == ["--protocol", "b6-mixed", "--think-mode", "auto"]
+if sys.argv[1:]:
+    assert sys.argv[1:] == ["--protocol", "b6-mixed", "--think-mode", "auto"]
+else:
+    assert os.environ.get("SFT_RL_BENCHMARKS") == ""
+    assert os.environ.get("SFT_RL_JUDGE_BENCHMARKS") == "mmbench,mathverse"
 assert (os.environ.get("SFT_RL_SMOKE") == "1") == (phase == "smoke")
 if phase == "full":
     assert os.environ.get("EVAL_SMOKE") is None
@@ -142,11 +153,19 @@ for group_suffix, benchmark_ids, judge_policy in groups:
             "mean": 0.25, "row_counts": [rows] * 4,
             "correct_counts": [rows // 4] * 4, "jsonls": jsonls,
         }), encoding="utf-8")
+    thinking_protocol = {
+        "mode": "auto", "version": None, "system_prompt": None,
+        "math_instruction": None, "assistant_prefill": "",
+        "generation_budget_policy": "benchmark_config", "suffix_policy": "native",
+    }
+    thinking_protocol["sha256"] = hashlib.sha256(
+        json.dumps(thinking_protocol, sort_keys=True).encode()
+    ).hexdigest()
     manifest = {
         "run_name": run_dir.name,
         "checkpoint_path": os.environ["EVAL_CKPT"],
         "requested_benchmarks": list(benchmark_ids),
-        "thinking_protocol": {"mode": "auto"},
+        "thinking_protocol": thinking_protocol,
         "generation_budgets": budgets,
         "repeat_count": 4, "sampling_temperature": 1.0,
         "protocol": "avg@4", "judge_policy": judge_policy,
@@ -552,6 +571,7 @@ def shell_environment(assets: FollowupAssets) -> dict[str, str]:
         env.pop(key, None)
     env.update({
         "DUAL_ROOT": str(assets.dual), "RUN_ROOT": str(assets.run_root),
+        "HW_EVAL_ROOT": str(assets.hw),
         "EVAL_OUT": str(assets.eval_root), "HW_EVAL_ENV": str(assets.eval_env),
         "CONTROL_PYTHON": str(assets.eval_env / "bin/python"),
         "TRAIN_PYTHON": str(assets.train_python),
@@ -608,3 +628,134 @@ def test_one_bash_shell_plan_help_and_syntax(assets: FollowupAssets) -> None:
     )
     assert resume_result.returncode == 0, resume_result.stdout + resume_result.stderr
     assert json.loads(resume_result.stdout)["resume_smoke"] is True
+
+
+def make_active_followup(assets: FollowupAssets) -> tuple[dict, str]:
+    (assets.hw / "src").symlink_to(ROOT / "src", target_is_directory=True)
+    source = assets.job(job_id="active-sidecar-source")
+    source_dir = Path(source["job_dir"])
+    checkpoint = str(
+        assets.run_root / "T1/grpo_full/global_step_400/actor/huggingface"
+    )
+    write_json(source_dir / "job.json", source)
+    write_json(source_dir / "progress.json", {
+        "kind": JOB_KIND, "phase": "RUNNING_FULL", "checkpoint": checkpoint,
+    })
+    write_json(source_dir / "training_validation.json", {
+        "status": "TRAINING_COMPLETION_VALIDATED", "selected_role": "final",
+        "selected_checkpoint": checkpoint,
+    })
+    write_json(source_dir / "smoke_validation.json", {
+        "status": "PASS", "phase": "smoke", "checkpoint": checkpoint,
+    })
+    runner = assets.hw / "scripts/eval/run_target_benchmarks.sh"
+    runner.write_text(
+        f"#!/bin/sh\nexec \"{sys.executable}\" \"{assets.hw / 'fake_runner.py'}\"\n",
+        encoding="utf-8",
+    )
+    runner.chmod(0o755)
+    return source, checkpoint
+
+
+def sidecar_job(assets: FollowupAssets, *, job_id: str = "judged-sidecar") -> dict:
+    return build_sidecar_job(SimpleNamespace(
+        task="T1", hw_root=assets.hw, eval_root=assets.eval_root, eval_env=assets.eval_env,
+        followup_job_dir=str(assets.eval_root / "followup_jobs/active-sidecar-source"),
+        job_id=job_id,
+        environment={
+            "EVAL_GPU": "3", "EVAL_JUDGE_GPU": "4",
+            "EVAL_PORT": "8003", "EVAL_JUDGE_PORT": "8004",
+        },
+    ))
+
+
+def test_detached_judged_sidecar_is_audited_and_adopted_without_regeneration(
+    assets: FollowupAssets, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, checkpoint = make_active_followup(assets)
+    monkeypatch.setenv("SIDECAR_STARTUP_SECONDS", "0.05")
+    monkeypatch.setenv("HW_EVAL_SIDECAR_WAIT_SECONDS", "5")
+    monkeypatch.setenv("JUDGE_API_URL", "http://127.0.0.1:8004/v1")
+    monkeypatch.setenv("JUDGE_API_KEY", "EMPTY")
+    monkeypatch.setenv("JUDGE_MODEL", "Qwen3-VL-32B-Instruct")
+    job = sidecar_job(assets)
+    env = shell_environment(assets)
+    env.update({
+        "EVAL_GPU": "3", "EVAL_JUDGE_GPU": "4",
+        "EVAL_PORT": "8003", "EVAL_JUDGE_PORT": "8004",
+    })
+    plan_result = subprocess.run(
+        ["bash", str(SIDECAR_SCRIPT), "T1", "--job-id", "plan-only"],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=30,
+    )
+    assert plan_result.returncode == 0, plan_result.stdout + plan_result.stderr
+    plan = json.loads(plan_result.stdout)
+    assert plan["executed"] is False and plan["excluded_benchmarks"] == ["vqav2"]
+    assert not Path(plan["job_dir"]).exists()
+    launch_result = subprocess.run(
+        ["bash", str(SIDECAR_SCRIPT), "T1", "--execute", "--job-id", "judged-sidecar"],
+        cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=30,
+    )
+    assert launch_result.returncode == 0, launch_result.stdout + launch_result.stderr
+    launch = json.loads(launch_result.stdout)
+    assert launch["executed"] is True and launch["resources"]["EVAL_GPU"] == "3"
+    status_path = Path(launch["status_path"])
+    deadline = time.monotonic() + 10
+    while not status_path.is_file() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert status_path.is_file(), Path(launch["log"]).read_text()
+    status = json.loads(status_path.read_text())
+    assert status["returncode"] == 0, status
+    handoff = Path(job["run_dir"]) / "sidecar_handoff.json"
+    assert handoff.is_file()
+    trace = assets.traces()
+    assert len(trace) == 1
+    assert trace[0]["env"]["EVAL_GPU"] == "3"
+    assert trace[0]["env"]["EVAL_JUDGE_GPU"] == "4"
+    assert trace[0]["env"]["SFT_RL_BENCHMARKS"] == ""
+    assert trace[0]["env"]["SFT_RL_JUDGE_BENCHMARKS"] == "mmbench,mathverse"
+    assert trace[0]["env"]["SFT_RL_LIMIT"] is None
+    assert trace[0]["env"]["HW_EVAL_JUDGED_SIDECAR_WORKER"] == "1"
+    judged_audit = audit_b6_outputs(source, "full", checkpoint, only_group="judged")
+    assert set(judged_audit["metrics"]) == {"mmbench", "mathverse"}
+
+    worker_args = SimpleNamespace(
+        resume_from=None, run_name=f"{source['eval']['run_name']}_judged",
+    )
+    monkeypatch.setenv("HW_EVAL_JUDGED_SIDECAR_WORKER", "1")
+    _adopt_completed_judged_sidecar(
+        worker_args, output_root=assets.eval_root, checkpoint=checkpoint,
+    )
+    assert worker_args.resume_from is None
+    monkeypatch.delenv("HW_EVAL_JUDGED_SIDECAR_WORKER")
+
+    args = SimpleNamespace(
+        config=str(assets.hw / "configs/eval/project_vision_opd.yaml"),
+        profile="target_benchmarks", benchmarks=["mmbench,mathverse"],
+        checkpoint=checkpoint, think_mode="auto", api_base="http://127.0.0.1:8004/v1",
+        output_root=str(assets.eval_root), run_name=f"{source['eval']['run_name']}_judged",
+        python=sys.executable, inference_backend="openai", judge_policy="score",
+        limit=None, execute=True, keep_going=False, resume_from=None,
+    )
+    assert run_suite(args) == 0
+    assert args.resume_from == job["run_dir"]
+    assert len(assets.traces()) == 1
+    assert set(audit_b6_outputs(source, "full", checkpoint)["metrics"]) == {
+        "gqa", "mmmu_pro", "remi", "scienceqa", "mindcube", "mmbench", "mathverse",
+    }
+
+
+def test_sidecar_requires_active_bound_source_and_disjoint_resources(assets: FollowupAssets) -> None:
+    with pytest.raises(ValueError, match="JSON file is missing"):
+        sidecar_job(assets)
+    make_active_followup(assets)
+    args = SimpleNamespace(
+        task="T1", hw_root=assets.hw, eval_root=assets.eval_root, eval_env=assets.eval_env,
+        followup_job_dir=str(assets.eval_root / "followup_jobs/active-sidecar-source"),
+        job_id="overlap", environment={
+            "EVAL_GPU": "0", "EVAL_JUDGE_GPU": "4",
+            "EVAL_PORT": "8003", "EVAL_JUDGE_PORT": "8004",
+        },
+    )
+    with pytest.raises(ValueError, match="disjoint"):
+        build_sidecar_job(args)

@@ -1,4 +1,5 @@
 from argparse import Namespace
+import fcntl
 import json
 from pathlib import Path
 import subprocess
@@ -6,6 +7,7 @@ import subprocess
 import pytest
 
 from dual_track_opd.eval.benchmark_suite import (
+    _adopt_completed_judged_sidecar,
     build_commands,
     build_command,
     load_suite,
@@ -400,3 +402,28 @@ def test_run_suite_records_and_enforces_requested_benchmarks(tmp_path, monkeypat
     args.benchmarks = ["scienceqa"]
     with pytest.raises(ValueError, match="resume benchmark set mismatch"):
         run_suite(args)
+
+
+def test_incomplete_or_active_judged_sidecar_cannot_be_adopted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HW_EVAL_SIDECAR_WAIT_SECONDS", "0")
+    run_dir = tmp_path / "run_judged"
+    state_dir = tmp_path / ".b6_sidecars/run_judged"
+    state_dir.mkdir(parents=True)
+    (state_dir / "owner.json").write_text(json.dumps({
+        "kind": "midterm_b6_judged_sidecar_owner",
+        "status": "RUNNING",
+        "run_name": run_dir.name,
+        "run_dir": str(run_dir),
+    }), encoding="utf-8")
+    args = Namespace(resume_from=None, run_name=run_dir.name)
+    with (state_dir / "sidecar.lock").open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(TimeoutError, match="waiting for judged sidecar"):
+            _adopt_completed_judged_sidecar(args, output_root=tmp_path, checkpoint="/model")
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+    with pytest.raises(ValueError, match="complete handoff"):
+        _adopt_completed_judged_sidecar(args, output_root=tmp_path, checkpoint="/model")
+    assert args.resume_from is None
+    assert not run_dir.exists()
