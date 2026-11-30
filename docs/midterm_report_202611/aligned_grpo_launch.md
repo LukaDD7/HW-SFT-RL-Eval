@@ -221,3 +221,58 @@ GPU 实例验收依次检查：终端退出后 supervisor/训练仍存活、step
 第一次 full validation、旧 attempt 文件未改变。若测试恢复，
 另需日志明确 `Resuming from .../global_step_N` 且从 N+1 推进。仅凭本地测试、进程启动、loss 有限或
 生成 checkpoint 目录，不能判定 400-step 训练或 optimizer resume 已成功。
+
+## 6. 训练完成后自动接七项 B6 Eval
+
+在 GPU 实例的 HWEval 仓库根目录只需执行下面一条命令。路径、离线设置、评测环境和
+GPU/端口分配都已写入脚本，不需要手动 export，也不要再添加 `nohup`、`&` 或 `disown`：
+
+```bash
+bash scripts/hpc/run_midterm_grpo_eval_followup.sh T1 --execute
+```
+
+**默认只评 final step 400，不会自动把 final 和 best 各跑一遍 full。** 如果报告确实还需要单独的
+validation-best 结果，另行执行 `bash scripts/hpc/run_midterm_grpo_eval_followup.sh T1 --role best --execute`；
+两者使用不同的 run name 和输出目录。去掉 `--execute` 只打印绑定关系、资源和执行计划，不启动后台任务。
+T5 的同名命令只有在其 aligned GRPO full 已通过本仓库的后台 supervisor 启动后才可使用。
+
+follow-up 启动时只选择并绑定一次当前训练 supervisor，把其 `pid.json` 路径和 SHA 写入不可覆盖的
+job 配置。后台 worker 等待这个确定的 `status.json`，不会改选后来新建的训练目录。训练非零退出会
+直接终止，不调用 Eval；零退出后还会用训练环境调用 Dual 的
+`validate_stage_completion(experiment, "grpo", "full")`，核验当前配置、所有 attempt 的日志/launch
+receipt、400 步 final 和 T5 SFT parent。随后同时检查 final 与 protected-best 的 HF config、
+tokenizer/preprocessor 和所有索引权重的存在性，再按 `--role` 选择其中一个。
+
+两个阶段都只调用 canonical：
+
+```bash
+bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode auto
+```
+
+先执行七项 smoke：GQA、MMMU-Pro、ReMI、ScienceQA、MindCube、MMBench、MathVerse，四次独立
+生成的 seeds 为 42–45、temperature 1.0，聚合为 avg@4。smoke 非零退出、缺任何结果、样本/seed/
+生成预算不对或 ReMI 不是每轮 8 行，都会阻止 full。full 会清除 `EVAL_SMOKE/SFT_RL_SMOKE` 和
+`EVAL_LIMIT/SFT_RL_LIMIT` 等限制；六项 lmms 结果要求无 limit、每轮样本数一致且大于 8，ReMI
+必须是 exact full-denominator 且每轮 **2,600** 行。七个 summary metric 均存在且有限才算技术验收通过。
+不会混入 DynaMath、ViewSpatial 或旧六项协议。
+
+默认资源为 eval GPU0:8000、并行 v2 第二卡 GPU1:8001、本地 judge GPU2:8002；judge 使用已有
+Qwen3-VL-32B-Instruct 本地目录，`HF_HUB_OFFLINE=1`，不需要实例访问网络。输出统一位于 Git 外：
+
+```text
+/inspire/hdd/global_user/mengweicheng-240108120092/lzy/eval_runs/midterm-matched-grpo-20261125/
+├── followup_jobs/<job_id>/{pid.json,progress.json,driver.log,status.json}
+├── followup_jobs/<job_id>/{training_validation.json,smoke.log,smoke_validation.json}
+├── followup_jobs/<job_id>/{full.log,full_validation.json}
+├── midterm_t1_grpo_full_final_b6_avg4_smoke*       # smoke 原始输出
+└── midterm_t1_grpo_full_final_b6_avg4*             # full 原始输出
+```
+
+启动返回 JSON 中的 `status=running` 只表示 follow-up supervisor 已启动，**不代表 Eval 完成**。
+查看 `progress.json` 可区分等待训练、训练校验、smoke、full 和完成；`status.json` 只在退出时生成，
+`returncode=0` 且 `full_validation.json.status=PASS` 才是自动链路的技术终点。已有 job/output 不会
+被覆盖或静默混入另一次运行；失败时保留现场，先检查对应日志和回执，不要反复复制启动命令。
+
+自动验收不替代正式报告审核。full 结束后仍需按报告模板检查各任务原始样本完整性、错误样本、
+judge 有效性和 truncation；若截断率较高，结果必须标为 format-limited，不能只凭七个有限分数宣称
+方法优势。
