@@ -1,22 +1,10 @@
 import ast
 import re
-import sys
 from collections import defaultdict
-from pathlib import Path
 
-# Sibling-module import: lmms-eval loads task utils via spec_from_file_location
-# (no package context), so put this directory on sys.path deterministically.
-_HERE = Path(__file__).resolve().parent
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
-
-from _extraction import extract_answer_tag, extract_option_letter  # noqa: E402
-
-from lmms_eval.tasks._task_utils.mmmu_mcq_utils import (
-    get_multi_choice_info as shared_get_multi_choice_info,
-)
-from lmms_eval.tasks._task_utils.mmmu_mcq_utils import (
-    parse_mmmu_multi_choice_response,
+from dual_track_opd.eval.answer_extraction import (  # noqa: F401
+    mmmu_pro_v2_extract_pred,
+    mmmu_pro_v2_process_results,
 )
 
 # Same question/options rendering as the upstream mmmu_pro_standard task,
@@ -55,62 +43,6 @@ def mmmu_pro_v2_doc_to_visual(doc):
     image_tokens = re.findall(r"<image \d+>", prompt)
     image_tokens = sorted({token.strip("<>").replace(" ", "_") for token in image_tokens})
     return [doc[token].convert("RGB") for token in image_tokens]
-
-
-def _deterministic_candidate_found(response: str, all_choices, index2ans) -> bool:
-    """Replicate the official parser's candidate scans without its random branch.
-
-    parse_mmmu_multi_choice_response calls random.choice(all_choices) when no
-    candidate matched; the return value is then indistinguishable from a real
-    parse.  Running the same scans here lets us skip the parser exactly when
-    it would be random.
-    """
-    for char in [",", ".", "!", "?", ";", ":", "'"]:
-        response = response.strip(char)
-    response = " " + response + " "
-    for choice in all_choices:
-        if f"({choice})" in response:
-            return True
-    for choice in all_choices:
-        if f"{choice} " in response:
-            return True
-    for choice in all_choices:
-        if f"{choice}." in response:
-            return True
-    if len(response.split()) > 5:
-        for ans in index2ans.values():
-            if str(ans).lower() in response.lower():
-                return True
-    return False
-
-
-def mmmu_pro_v2_extract_pred(pred, all_choices, index2ans):
-    """Deterministic extraction: <answer> tag first, official parser fallback.
-
-    The official parser's random.choice branch (used when nothing parses) is
-    replaced by an empty prediction so scores stay reproducible.
-    """
-    tag = extract_answer_tag(pred)
-    if tag is not None:
-        letter = extract_option_letter(tag)
-        if letter in all_choices:
-            return letter
-        # Tag present but no valid option letter inside — treat as unparsed
-        # rather than letting a stray CoT letter win.
-        return ""
-    if not _deterministic_candidate_found(pred, all_choices, index2ans):
-        # No candidate matched: the upstream random.choice fallback would
-        # inject noise, so return an explicit unparsed marker instead.
-        return ""
-    return parse_mmmu_multi_choice_response(pred, all_choices, index2ans)
-
-
-def mmmu_pro_v2_process_results(doc, results):
-    pred = results[0]
-    index2ans, all_choices = shared_get_multi_choice_info(ast.literal_eval(doc["options"]))
-    parsed_pred = mmmu_pro_v2_extract_pred(pred, all_choices, index2ans)
-    mmmu_acc = {"id": doc["id"], "subject": doc["subject"], "answer": doc["answer"], "parsed_pred": parsed_pred}
-    return {"mmmu_acc": mmmu_acc}
 
 
 def mmmu_pro_v2_aggregate_results(results):
