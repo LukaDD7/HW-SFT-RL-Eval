@@ -699,7 +699,16 @@ def _audit_repeat_command(command: Any, spec: Any, repeat: int, phase: str) -> N
             raise ValueError(f"Wrong replay generation budget for {spec.benchmark_id}")
 
 
-def _audit_lmms_results(run_dir: Path, spec: Any, phase: str) -> dict[str, Any]:
+def _audit_lmms_results(
+    run_dir: Path,
+    spec: Any,
+    phase: str,
+    *,
+    expected_tasks: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    task_names = expected_tasks or ((spec.task,) if spec.task else ())
+    if not task_names or len(set(task_names)) != len(task_names):
+        raise ValueError(f"Invalid expected lmms tasks for {spec.benchmark_id}: {task_names}")
     paths = _result_jsons(run_dir / "lmms" / spec.benchmark_id, REPEATS)
     if len(paths) != REPEATS:
         raise ValueError(
@@ -714,30 +723,46 @@ def _audit_lmms_results(run_dir: Path, spec: Any, phase: str) -> dict[str, Any]:
         counts = result.get("n-samples")
         if not isinstance(config, dict) or not isinstance(counts, dict):
             raise ValueError(f"lmms result lacks config/n-samples: {path}")
-        task_counts = counts.get(spec.task)
-        if not isinstance(task_counts, dict):
-            raise ValueError(f"lmms result lacks n-samples for {spec.task}: {path}")
-        original = _integer(task_counts.get("original"), "lmms original samples")
-        effective = _integer(task_counts.get("effective"), "lmms effective samples")
-        if original < 0 or effective < 0:
-            raise ValueError(f"lmms sample counts cannot be negative: {path}")
+        if set(counts) != set(task_names):
+            raise ValueError(f"lmms result has unexpected n-samples tasks for {spec.benchmark_id}: {path}")
+        task_samples = {}
+        for task_name in task_names:
+            task_counts = counts.get(task_name)
+            if not isinstance(task_counts, dict):
+                raise ValueError(f"lmms result lacks n-samples for {task_name}: {path}")
+            original = _integer(task_counts.get("original"), "lmms original samples")
+            effective = _integer(task_counts.get("effective"), "lmms effective samples")
+            if original < 0 or effective < 0:
+                raise ValueError(f"lmms sample counts cannot be negative: {path}")
+            limit = config.get("limit")
+            if phase == "smoke":
+                if limit is None or int(limit) != SMOKE_ROWS or effective != SMOKE_ROWS:
+                    raise ValueError(f"Smoke result is not exactly eight rows per task: {path}")
+            else:
+                if limit not in (None, "") or effective <= SMOKE_ROWS:
+                    raise ValueError(f"Full result is limited or smoke-sized: {path}")
+            task_samples[task_name] = {"original": original, "effective": effective}
         if _integer(config.get("random_seed"), "lmms random_seed") != SEEDS[repeat]:
             raise ValueError(f"lmms result has wrong random seed: {path}")
-        limit = config.get("limit")
-        if phase == "smoke":
-            if limit is None or int(limit) != SMOKE_ROWS or effective != SMOKE_ROWS:
-                raise ValueError(f"Smoke result is not exactly eight rows: {path}")
-        else:
-            if limit not in (None, "") or effective <= SMOKE_ROWS:
-                raise ValueError(f"Full result is limited or smoke-sized: {path}")
         generation = _generation_arguments(config.get("gen_kwargs"))
         if _finite(float(generation.get("temperature")), "Result temperature") != 1.0:
             raise ValueError(f"lmms result has wrong temperature: {path}")
         if int(generation.get("max_new_tokens", 0)) != spec.max_new_tokens:
             raise ValueError(f"lmms result has wrong max_new_tokens: {path}")
-        samples.append({"original": original, "effective": effective, "result": str(path)})
-    if phase == "full" and len({(row["original"], row["effective"]) for row in samples}) != 1:
-        raise ValueError(f"Full sample counts differ across repeats for {spec.benchmark_id}")
+        if expected_tasks is None:
+            samples.append({**task_samples[spec.task], "result": str(path)})
+        else:
+            samples.append({"tasks": task_samples, "result": str(path)})
+    if phase == "full":
+        if expected_tasks is None:
+            count_sets = {(row["original"], row["effective"]) for row in samples}
+        else:
+            count_sets = {
+                tuple((name, row["tasks"][name]["original"], row["tasks"][name]["effective"]) for name in task_names)
+                for row in samples
+            }
+        if len(count_sets) != 1:
+            raise ValueError(f"Full sample counts differ across repeats for {spec.benchmark_id}")
     return {"samples": samples}
 
 

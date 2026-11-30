@@ -16,10 +16,14 @@ Usage:
   EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_run HW_EVAL_ENV=/path/to/env \
     bash scripts/eval/run_pinned_eval.sh --protocol project15-complement
 
+  EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_run HW_EVAL_ENV=/path/to/env \
+    bash scripts/eval/run_pinned_eval.sh --protocol project15-extension
+
 Protocols:
   b6-mixed   Midterm seven: v2 GQA/MMMU-Pro + v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse
   project15  15-task Project15 v1/offline suite
   project15-complement  6 Project15 tasks not covered by the midterm B6
+  project15-extension  5 selected tasks, excluding VQA-v2; results stay outside B6
 
 Prompt adapter:
   --think-mode auto|think|no-think
@@ -106,6 +110,9 @@ case "$protocol" in
   project15-complement)
     export EVAL_RUN_NAME="${EVAL_RUN_NAME:-project15_complement_avg4}"
     ;;
+  project15-extension)
+    export EVAL_RUN_NAME="${EVAL_RUN_NAME:-project15_extension_avg4}"
+    ;;
 esac
 
 # Historical runs accidentally used literal closing braces in DTOPD_EVAL_ROOT.
@@ -176,6 +183,12 @@ case "$protocol" in
     SFT_RL_BENCHMARKS=vqav2,mv_math,mmsi_bench,blink \
     SFT_RL_JUDGE_BENCHMARKS=mathvista,mmvet \
     SFT_RL_EVAL_CONFIG=configs/eval/project_vision_opd.yaml \
+      bash scripts/eval/run_target_benchmarks.sh
+    ;;
+  project15-extension)
+    SFT_RL_BENCHMARKS="${SFT_RL_BENCHMARKS-mv_math,mmsi_bench,blink}" \
+    SFT_RL_JUDGE_BENCHMARKS="${SFT_RL_JUDGE_BENCHMARKS-mathvista,mmvet}" \
+    SFT_RL_EVAL_CONFIG=configs/eval/project15_extension.yaml \
       bash scripts/eval/run_target_benchmarks.sh
     ;;
   *)

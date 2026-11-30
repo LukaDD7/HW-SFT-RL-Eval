@@ -325,3 +325,4 @@ def test_complement_executes_only_six_non_b6_tasks(tmp_path: Path) -> None:
     run = next(record for record in read_trace(trace) if record["role"] == "bash")
     assert run["env"]["SFT_RL_BENCHMARKS"] == "vqav2,mv_math,mmsi_bench,blink"
     assert run["env"]["SFT_RL_JUDGE_BENCHMARKS"] == "mathvista,mmvet"
+    assert run["env"]["EVAL_RUN_NAME"] == "project15_complement_avg4"

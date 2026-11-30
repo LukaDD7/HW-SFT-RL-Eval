@@ -61,9 +61,13 @@ TASK_ALIASES = {
     "mv_math": "mv_math", "mv-math": "mv_math",
     "mathverse": "mathverse", "mathverse_testmini": "mathverse", "mathverse_testmini_offline": "mathverse",
     "mathvista": "mathvista", "mathvista_testmini": "mathvista",
-    "mmsi_bench": "mmsi_bench",
-    "blink": "blink",
-    "mmvet": "mmvet",
+    "mathvista_testmini_offline": "mathvista",
+    "mathvista_testmini_cot_offline": "mathvista",
+    "mathvista_testmini_solution_offline": "mathvista",
+    "mathvista_testmini_format_offline": "mathvista",
+    "mmsi_bench": "mmsi_bench", "mmsi_bench_offline": "mmsi_bench",
+    "blink": "blink", "blink_offline": "blink",
+    "mmvet": "mmvet", "mmvet_offline": "mmvet",
 }
 _ENV_KEYS = (
     "VISION_OPD_THINK_SYSTEM_PROMPT", "VISION_OPD_THINK_MATH_INSTRUCTION",

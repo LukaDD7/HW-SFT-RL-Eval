@@ -54,7 +54,7 @@ def validate_protocol_assets(
     Git worktrees do not contain ignored benchmark assets. A canonical run must
     fail before loading models if those assets are not linked or configured.
     """
-    if protocol not in {"b6-mixed", "project15", "project15-complement"}:
+    if protocol not in {"b6-mixed", "project15", "project15-complement", "project15-extension"}:
         raise ValueError(f"unknown protocol: {protocol}")
 
     resolved_root = dataset_root or repo_root / "assets" / "datasets"
@@ -89,7 +89,7 @@ def validate_protocol_assets(
                     f"without Hub access; link assets/datasets first. Checked {data}"
                 )
 
-    if protocol in {"project15", "project15-complement"}:
+    if protocol in {"project15", "project15-complement", "project15-extension"}:
         mv_math_replay = repo_root / MV_MATH_REPLAY
         if not mv_math_replay.is_file():
             raise FileNotFoundError(
@@ -99,6 +99,16 @@ def validate_protocol_assets(
         mv_math_metadata = resolved_root / "MV-MATH" / "MV-MATH.json"
         if not mv_math_metadata.is_file():
             raise FileNotFoundError(f"MV-MATH metadata not found: {mv_math_metadata}")
+    if protocol == "project15-extension":
+        for name, relative, pattern in (
+            ("MMSI-Bench", "MMSI-Bench", "MMSI_Bench.parquet"),
+            ("BLINK", "BLINK", "*/val-*.parquet"),
+            ("MathVista", "MathVista/data", "testmini-*.parquet"),
+            ("MMVet", "MMVet/data", "test-*.parquet"),
+        ):
+            data = repo_root / "assets/datasets" / relative
+            if not data.is_dir() or not any(data.glob(pattern)):
+                raise FileNotFoundError(f"{name} offline parquet files not found: {data}")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -108,7 +118,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo-root", required=True, type=Path)
     parser.add_argument(
         "--protocol",
-        choices=("b6-mixed", "project15", "project15-complement"),
+        choices=("b6-mixed", "project15", "project15-complement", "project15-extension"),
         required=True,
     )
     parser.add_argument("--dataset-root", type=Path)

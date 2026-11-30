@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Spatial_Relation/val-*.parquet
+task: blink_spatial_relation_offline
+include: _default_template_yaml

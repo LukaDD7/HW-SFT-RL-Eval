@@ -311,3 +311,52 @@ judged 输出目录，并绑定同一 checkpoint、run name、seeds 42–45、te
 只接管已审计的完整结果并跳过重复生成；sidecar 失败或结果不完整会保持失败，不会并行写同一 manifest。
 sidecar 自身返回码为 0 只代表 judged 分组和交接完成，七项 B6 仍以原 follow-up 的最终 full 审计及后续
 truncation/样本审核为准。
+
+
+### 五项 Project15 独立扩展（不占原 B6 名次或总分）
+
+原七项 B6 full 仍在运行时，可在同一台 8 卡 GPU 实例执行下面的一条命令。路径、离线环境、
+数据、模型、judge、GPU 和端口均已集中写入脚本，不需要手动 export，也不要加 `nohup`、`&`：
+
+```bash
+bash scripts/hpc/run_midterm_b15_extension.sh T1 --execute
+```
+
+去掉 `--execute` 只打印绑定关系和计划，不启动任务。入口要求唯一匹配、仍在 `RUNNING_FULL`
+且 training/smoke 验证通过的 B6 follow-up；它一次绑定同一 final/best checkpoint，不会另选模型。
+启动时会同时排除主 follow-up 的 GPU0/1/2、端口 8000/8001/8002，以及活动 judged sidecar 的
+GPU3/4、端口 8003/8004。默认扩展资源如下：
+
+- worker `mmsi_blink`：学生 GPU5:8005，不启动 judge，顺序执行 MMSI-Bench、BLINK。
+- worker `math_judged`：学生 GPU6:8006，本地 Qwen3-VL-32B judge GPU7:8007；先执行 MV-MATH
+  replay 和 strict scoring，再执行 MathVista、MMVet。
+- 两个 worker 在同一个 detached supervisor 内并行启动，各自独立跑四轮 smoke、结果审计和 full；
+  某项 smoke 失败不会进入该 worker 的 full，也不会被另一项的成功掩盖。
+
+新增集合**只有 MMSI-Bench、BLINK、MathVista、MMVet、MV-MATH**，不含 VQA-v2，也不加入
+DynaMath/ViewSpatial。MMSI-Bench、MathVista、MMVet 分别使用已有的本地 Parquet 离线任务。
+BLINK 使用新 `blink_offline` 组，保持 pinned lmms-eval 的 14 个子任务及原 prompt/process/scorer，
+通过 `weight_by_size: false` 显式做子任务等权平均；它不是旧 flattened `blink_offline.yaml` 的
+1,901 条样本加权准确率。四轮均为 seeds 42–45、temperature 1.0、auto prompt，max-new-tokens
+分别为 MMSI-Bench/BLINK/MMVet 2048、MathVista/MV-MATH 4096。
+
+MV-MATH 仍是 **internal diagnostic**，不计入 community benchmark 宏平均。技术验收逐轮核对
+replay 行数（smoke 8，full 2,009）、strict JSON 的 protocol/judge/rows、有限 strict 分数、四轮
+values 与算术平均，并保留 `completion_gated_rows` 和 `judge_unparsed_or_unextracted`。因此不能只
+交付一个均值而省略完成门控和 judge 有效性。
+
+所有新输出均在 Git 外，且不改原 B6 manifest：
+
+```text
+/inspire/hdd/global_user/mengweicheng-240108120092/lzy/eval_runs/midterm-matched-grpo-20261125/
+├── b15_extension_jobs/<job_id>/{job.json,pid.json,progress.json,driver.log,status.json}
+├── b15_extension_jobs/<job_id>/workers/<name>/{smoke,full}.log
+├── b15_extension_jobs/<job_id>/workers/<name>/{smoke,full}_{process,validation}.json
+└── b15_extension/<worker_run_name>[_smoke]_{nojudge,judged}/...
+```
+
+Server 日志位于各 worker 的 `server_logs/`。已有 job/output 会拒绝覆盖，初版不提供自动 resume；失败时先保留
+并检查对应现场，不要删除输出后反复启动。命令返回 `status=running` 只说明后台 supervisor 已启动，
+不是 Eval 完成。技术终点要求 `status.json.returncode=0` 且两个 worker 的 `full_validation.json`
+均为 PASS。正式报告仍须另做原始样本完整性、错误样本、judge 有效性和 truncation 审查，并在表中
+把“原 B6 七项”和“这五项独立扩展”分开呈现。

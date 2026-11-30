@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Relative_Reflectance/val-*.parquet
+task: blink_relative_reflectance_offline
+include: _default_template_yaml
