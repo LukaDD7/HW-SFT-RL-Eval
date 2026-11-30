@@ -61,10 +61,10 @@ specs = {
     "gqa": ("gqa_v2", "exact_match", 8192, "lmms", "GQA"),
     "mmmu_pro": ("mmmu_pro_standard_v2", "mmmu_acc", 16384, "lmms", "MMMU-Pro"),
     "remi": (None, None, 16384, "replay", "ReMI"),
-    "scienceqa": ("scienceqa_img", "exact_match", 1024, "lmms", "ScienceQA"),
-    "mindcube": ("mindcube_full", "overall_accuracy", 1024, "lmms", "MindCube"),
-    "mmbench": ("mmbench_en_dev", "gpt_eval_score", 8192, "lmms", "MMBench"),
-    "mathverse": ("mathverse_testmini", "gpt_eval_score", 4096, "lmms", "MathVerse"),
+    "scienceqa": ("scienceqa_img_offline", "exact_match", 1024, "lmms", "ScienceQA"),
+    "mindcube": ("mindcube_full_offline", "overall_accuracy", 1024, "lmms", "MindCube"),
+    "mmbench": ("mmbench_en_dev_offline", "gpt_eval_score", 8192, "lmms", "MMBench"),
+    "mathverse": ("mathverse_testmini_offline", "gpt_eval_score", 4096, "lmms", "MathVerse"),
 }
 groups = (
     ("", ("gqa", "mmmu_pro"), "defer"),
@@ -76,7 +76,7 @@ base = os.environ["EVAL_RUN_NAME"] + suffix
 root = Path(os.environ["DTOPD_EVAL_ROOT"])
 for group_suffix, benchmark_ids, judge_policy in groups:
     run_dir = root / (base + group_suffix)
-    run_dir.mkdir(parents=True)
+    run_dir.mkdir(parents=True, exist_ok=True)
     records = []
     budgets = {}
     for benchmark_id in benchmark_ids:
@@ -110,7 +110,7 @@ for group_suffix, benchmark_ids, judge_policy in groups:
                     continue
                 count = 8 if phase == "smoke" else 32
                 result_dir = run_dir / "lmms" / benchmark_id / f"repeat_{repeat}"
-                result_dir.mkdir(parents=True)
+                result_dir.mkdir(parents=True, exist_ok=True)
                 result = {
                     "results": {task: {metric + ",none": 0.5}},
                     "n-samples": {task: {"original": count, "effective": count}},
@@ -128,7 +128,7 @@ for group_suffix, benchmark_ids, judge_policy in groups:
         else:
             rows = int(os.environ.get("FAKE_REMI_FULL_ROWS", "2600"))
         replay_dir = run_dir / "replay"
-        replay_dir.mkdir()
+        replay_dir.mkdir(exist_ok=True)
         jsonls = []
         for repeat in range(4):
             replay = replay_dir / f"remi.repeat_{repeat}.jsonl"
@@ -142,6 +142,7 @@ for group_suffix, benchmark_ids, judge_policy in groups:
             "correct_counts": [rows // 4] * 4, "jsonls": jsonls,
         }), encoding="utf-8")
     manifest = {
+        "run_name": run_dir.name,
         "checkpoint_path": os.environ["EVAL_CKPT"],
         "requested_benchmarks": list(benchmark_ids),
         "thinking_protocol": {"mode": "auto"},
@@ -292,7 +293,7 @@ class FollowupAssets:
             dual_root=self.dual, run_root=self.run_root, eval_root=self.eval_root,
             training_config=self.config, train_python=self.train_python,
             eval_env=self.eval_env, train_supervisor_dir=str(self.supervisor),
-            job_id=job_id, poll_seconds=0.01, startup_seconds=0.05,
+            job_id=job_id, poll_seconds=0.01, startup_seconds=0.05, resume_smoke=False,
             environment={
                 "EVAL_CUDA_TOOLCHAIN": str(self.cuda),
                 "DTOPD_DATASET_ROOT": str(self.dataset),
@@ -380,6 +381,57 @@ def test_nonzero_smoke_blocks_full(assets: FollowupAssets, monkeypatch: pytest.M
     monkeypatch.setenv("FAKE_RUNNER_FAIL_PHASE", "smoke")
     with pytest.raises(RuntimeError, match="return code 17"):
         run_job(assets.job())
+    assert [call["phase"] for call in assets.traces()] == ["smoke"]
+
+
+def test_explicit_resume_smoke_reuses_partial_outputs(
+    assets: FollowupAssets, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FAKE_MISSING_SMOKE_RESULT", "1")
+    with pytest.raises(ValueError, match="0/4 selected result files"):
+        run_job(assets.job(job_id="partial"))
+    monkeypatch.delenv("FAKE_MISSING_SMOKE_RESULT")
+
+    with pytest.raises(FileExistsError, match="Refusing to mix"):
+        run_job(assets.job(job_id="not-resume"))
+    assert [call["phase"] for call in assets.traces()] == ["smoke"]
+
+    job = assets.job(job_id="resume")
+    job["resume_smoke"] = True
+    result = run_job(job)
+    assert [call["phase"] for call in assets.traces()] == ["smoke", "smoke", "full"]
+    process = json.loads((Path(job["job_dir"]) / "smoke_process.json").read_text())
+    assert process["resume"] is True
+    assert (Path(job["job_dir"]) / "smoke_resume.json").is_file()
+
+    manifest_path = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4_smoke_nojudge/run_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    scienceqa = next(record for record in manifest["runs"] if record["benchmark_id"] == "scienceqa")
+    failed = json.loads(json.dumps(scienceqa))
+    failed["status"] = "failed"
+    manifest["runs"].remove(scienceqa)
+    manifest["runs"].extend([failed, scienceqa])
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    audit_b6_outputs(job, "smoke", result["selected_checkpoint"])
+    with pytest.raises(ValueError, match="incomplete run records"):
+        audit_b6_outputs(assets.job(job_id="audit-without-resume"), "smoke", result["selected_checkpoint"])
+
+
+def test_resume_smoke_rejects_checkpoint_mismatch(
+    assets: FollowupAssets, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FAKE_MISSING_SMOKE_RESULT", "1")
+    with pytest.raises(ValueError):
+        run_job(assets.job(job_id="partial"))
+    monkeypatch.delenv("FAKE_MISSING_SMOKE_RESULT")
+    manifest_path = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4_smoke/run_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["checkpoint_path"] = "/different/model"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    job = assets.job(job_id="unsafe-resume")
+    job["resume_smoke"] = True
+    with pytest.raises(ValueError, match="resume identity mismatch"):
+        run_job(job)
     assert [call["phase"] for call in assets.traces()] == ["smoke"]
 
 
@@ -514,4 +566,12 @@ def test_one_bash_shell_plan_help_and_syntax(assets: FollowupAssets) -> None:
     plan = json.loads(result.stdout)
     assert plan["executed"] is False and plan["role"] == "final"
     assert plan["training_supervisor"] == str(assets.supervisor)
+    assert plan["resume_smoke"] is False
     assert not Path(plan["job_dir"]).exists()
+
+    resume_result = subprocess.run(
+        ["bash", str(SCRIPT), "T1", "--resume-smoke"], cwd=ROOT, env=shell_environment(assets),
+        text=True, capture_output=True, check=False, timeout=30,
+    )
+    assert resume_result.returncode == 0, resume_result.stdout + resume_result.stderr
+    assert json.loads(resume_result.stdout)["resume_smoke"] is True

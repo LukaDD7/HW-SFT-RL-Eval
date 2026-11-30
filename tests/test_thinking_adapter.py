@@ -144,3 +144,21 @@ def test_project15_task_aliases_are_supported():
         "mmvet",
     }
     assert expected.issubset(TASK_ALIASES)
+
+
+@pytest.mark.parametrize(
+    ("task", "original", "benchmark"),
+    [
+        ("scienceqa_img_offline", "scienceqa_img", "scienceqa"),
+        ("mindcube_full_offline", "mindcube_full", "mindcube"),
+        ("mmbench_en_dev_offline", "mmbench_en_dev", "mmbench"),
+        ("mathverse_testmini_offline", "mathverse_testmini", "mathverse"),
+    ],
+)
+def test_offline_task_aliases_preserve_prompt_adapter(task, original, benchmark):
+    from dual_track_opd.eval.thinking_adapter import TASK_ALIASES
+
+    assert TASK_ALIASES[task] == benchmark
+    assert apply_openai_messages([], task_name=task, mode="think") == apply_openai_messages(
+        [], task_name=original, mode="think"
+    )

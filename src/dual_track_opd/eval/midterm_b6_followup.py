@@ -339,6 +339,7 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
         "stage": "grpo",
         "mode": "full",
         "role": args.role,
+        "resume_smoke": bool(args.resume_smoke),
         "expected_final_step": ALIGNED_FULL_STEPS,
         "job_id": job_id,
         "job_dir": str(eval_root / "followup_jobs" / job_id),
@@ -381,6 +382,7 @@ def plan_summary(job: Mapping[str, Any]) -> dict[str, Any]:
         "executed": False,
         "task": job["task"],
         "role": job["role"],
+        "resume_smoke": job["resume_smoke"],
         "training_supervisor": job["training_supervisor"]["path"],
         "training_status_path": job["training_supervisor"]["status_path"],
         "job_dir": job["job_dir"],
@@ -810,13 +812,19 @@ def audit_b6_outputs(job: Mapping[str, Any], phase: str, checkpoint: str) -> dic
         if not isinstance(requested, list) or len(requested) != len(group.benchmarks) or set(requested) != set(group.benchmarks):
             raise ValueError(f"{phase} {group.name} has the wrong benchmark set: {requested}")
         records = manifest.get("runs")
-        if not isinstance(records, list) or len(records) != len(group.benchmarks):
+        resume = phase == "smoke" and job.get("resume_smoke") is True
+        if (
+            not isinstance(records, list)
+            or len(records) < len(group.benchmarks)
+            or (not resume and len(records) != len(group.benchmarks))
+        ):
             raise ValueError(f"{phase} {group.name} has incomplete run records: {manifest_path}")
         by_id = {}
         for record in records:
             benchmark_id = record.get("benchmark_id")
             if benchmark_id in by_id:
-                raise ValueError(f"Duplicate benchmark record: {benchmark_id}")
+                if not resume or by_id[benchmark_id].get("status") != "failed":
+                    raise ValueError(f"Duplicate benchmark record: {benchmark_id}")
             by_id[benchmark_id] = record
         if set(by_id) != set(group.benchmarks):
             raise ValueError(f"{phase} {group.name} run records do not match requested benchmarks")
@@ -878,9 +886,42 @@ def audit_b6_outputs(job: Mapping[str, Any], phase: str, checkpoint: str) -> dic
 
 def _run_evaluation(job: Mapping[str, Any], phase: str, checkpoint: str) -> dict[str, Any]:
     job_dir = Path(job["job_dir"])
-    for path in evaluation_directories(job, phase):
-        if path.exists() or path.is_symlink():
-            raise FileExistsError(f"Refusing to mix with an existing {phase} output: {path}")
+    outputs = evaluation_directories(job, phase)
+    existing = [path for path in outputs if path.exists() or path.is_symlink()]
+    resume = phase == "smoke" and job.get("resume_smoke") is True
+    if resume and not existing:
+        raise FileNotFoundError("No existing smoke output is available for --resume-smoke")
+    if existing and not resume:
+        raise FileExistsError(f"Refusing to mix with an existing {phase} output: {existing[0]}")
+    if resume:
+        resume_manifests = []
+        for group in GROUPS:
+            base = job["eval"]["run_name"] + "_smoke"
+            run_dir = Path(job["paths"]["eval_root"]) / f"{base}{group.suffix}"
+            manifest_path = run_dir / "run_manifest.json"
+            if not manifest_path.exists() and not manifest_path.is_symlink():
+                continue
+            manifest = _load_json(manifest_path)
+            requested = manifest.get("requested_benchmarks")
+            if (
+                manifest.get("run_name") != run_dir.name
+                or _absolute(manifest.get("checkpoint_path", "")) != _absolute(checkpoint)
+                or not isinstance(requested, list)
+                or len(requested) != len(group.benchmarks)
+                or set(requested) != set(group.benchmarks)
+                or manifest.get("repeat_count") != REPEATS
+                or manifest.get("sampling_temperature") != 1.0
+                or manifest.get("protocol") != "avg@4"
+                or manifest.get("thinking_protocol", {}).get("mode") != "auto"
+            ):
+                raise ValueError(f"Smoke resume identity mismatch: {manifest_path}")
+            resume_manifests.append(_file_record(manifest_path))
+        if not resume_manifests:
+            raise ValueError("No bound smoke manifest is available for --resume-smoke")
+        _write_json(job_dir / "smoke_resume.json", {
+            "status": "PASS", "checkpoint": checkpoint, "manifests": resume_manifests,
+            "validated_at_utc": _utc_now(),
+        })
     command = [
         "bash", job["paths"]["canonical_runner"],
         "--protocol", "b6-mixed", "--think-mode", "auto",
@@ -897,6 +938,7 @@ def _run_evaluation(job: Mapping[str, Any], phase: str, checkpoint: str) -> dict
     process_record = {
         "kind": "midterm_b6_eval_process",
         "phase": phase,
+        "resume": resume,
         "command": command,
         "cwd": job["paths"]["hw_root"],
         "environment": {
@@ -1006,6 +1048,7 @@ def build_parser() -> argparse.ArgumentParser:
         subparser = subparsers.add_parser(action)
         subparser.add_argument("--task", required=True, choices=("T1", "T5"))
         subparser.add_argument("--role", choices=("final", "best"), default="final")
+        subparser.add_argument("--resume-smoke", action="store_true")
         subparser.add_argument("--hw-root", type=Path, required=True)
         subparser.add_argument("--dual-root", type=Path, required=True)
         subparser.add_argument("--run-root", type=Path, required=True)

@@ -276,3 +276,18 @@ Qwen3-VL-32B-Instruct 本地目录，`HF_HUB_OFFLINE=1`，不需要实例访问�
 自动验收不替代正式报告审核。full 结束后仍需按报告模板检查各任务原始样本完整性、错误样本、
 judge 有效性和 truncation；若截断率较高，结果必须标为 format-limited，不能只凭七个有限分数宣称
 方法优势。
+
+ScienceQA、MindCube、MMBench、MathVerse 分别使用 `scienceqa_img_offline`、`mindcube_full_offline`、
+`mmbench_en_dev_offline`、`mathverse_testmini_offline`，通过 `eval_tasks/opd_v1_offline` 读取本地
+Parquet，避免离线实例访问 Hub。实测分母依次为 **2,017、21,154、4,329、3,940**；MMBench 是带答案的
+dev，不是无答案的 6,666 行 test，MathVerse 保持既有 3,940 行 testmini。
+
+MMBench 适配层只把小写 `l2-category` 映射为原评分器字段并解码 Base64 图片；MathVerse 只解码
+Parquet 内嵌图片字节。两者随后都调用 pinned lmms-eval 原函数，prompt、judge 输入、评分和聚合不变；
+B6 的四轮采样与各任务 token 预算也不变。canonical preflight 会在加载模型前检查
+`assets/datasets/{ScienceQA-IMG/data,MindCube_lmmseval/full,MMBench/data,MathVerse}` 下对应的本地文件。
+
+若一次 smoke 已留下部分输出后失败，保留现场并使用
+`bash scripts/hpc/run_midterm_grpo_eval_followup.sh T1 --execute --resume-smoke`。该显式分支先核验
+已有 manifest 的 run name、checkpoint、七项分组、四轮和采样协议，再调用 canonical 自带的 resume；
+不删除已完成结果。full 输出仍禁止续跑或混入，首次运行及不加该参数时的 no-overwrite 行为不变。

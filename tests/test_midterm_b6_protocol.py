@@ -1,8 +1,13 @@
+import base64
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+
+from lmms_eval import utils as lmms_utils
+from PIL import Image
 
 from dual_track_opd.eval.benchmark_suite import load_suite
 
@@ -50,18 +55,110 @@ def test_midterm_b6_task_versions_budgets_and_scoring() -> None:
         "gqa": (v2, "gqa_v2", 8192, "normalized_exact_tag_or_direct"),
         "mmmu_pro": (v2, "mmmu_pro_standard_v2", 16384, "deterministic_mcq_tag_first"),
         "remi": (v1, None, 16384, "official_exact_or_relaxed_accuracy_sidecar"),
-        "scienceqa": (v1, "scienceqa_img", 1024, "deterministic_mcq"),
-        "mindcube": (v1, "mindcube_full", 1024, "deterministic_mcq_with_subcategories"),
-        "mmbench": (v1, "mmbench_en_dev", 8192, "llm_choice_extractor"),
-        "mathverse": (v1, "mathverse_testmini", 4096, "llm_as_judge"),
+        "scienceqa": (v1, "scienceqa_img_offline", 1024, "deterministic_mcq"),
+        "mindcube": (v1, "mindcube_full_offline", 1024, "deterministic_mcq_with_subcategories"),
+        "mmbench": (v1, "mmbench_en_dev_offline", 8192, "llm_choice_extractor"),
+        "mathverse": (v1, "mathverse_testmini_offline", 4096, "llm_as_judge"),
     }
     assert set(expected) == EXPECTED_B6
+    assert v1.defaults["include_task_path"] == "eval_tasks/opd_v1_offline"
     for benchmark_id, (suite, task, budget, scoring) in expected.items():
         spec = suite.benchmarks[benchmark_id]
         assert (spec.task, spec.max_new_tokens, spec.scoring) == (task, budget, scoring)
 
 
-def test_midterm_b6_does_not_change_independent_v2_or_project15() -> None:
+def _task_semantics(value):
+    if isinstance(value, dict):
+        return {key: _task_semantics(nested) for key, nested in value.items()}
+    if isinstance(value, list):
+        return [_task_semantics(nested) for nested in value]
+    if callable(value):
+        return (
+            value.__module__.split(".")[-1],
+            value.__name__,
+            getattr(getattr(value, "__code__", None), "co_code", None),
+        )
+    return value
+
+
+def test_b6_offline_tasks_preserve_upstream_evaluation_semantics() -> None:
+    upstream_root = Path(lmms_utils.__file__).resolve().parent / "tasks"
+    for relative, offline_name in (
+        ("scienceqa/scienceqa_img.yaml", "scienceqa_img_offline"),
+        ("mindcube/mindcube_full.yaml", "mindcube_full_offline"),
+        ("mmbench/mmbench_en_dev.yaml", "mmbench_en_dev_offline"),
+        ("mathverse/mathverse_testmini.yaml", "mathverse_testmini_offline"),
+    ):
+        upstream = lmms_utils.load_yaml_config(upstream_root / relative)
+        offline = lmms_utils.load_yaml_config(
+            ROOT / "eval_tasks/opd_v1_offline" / f"{offline_name}.yaml"
+        )
+        for config in (upstream, offline):
+            for key in ("task", "dataset_path", "dataset_name", "dataset_kwargs", "test_split"):
+                config.pop(key, None)
+        if offline_name in {"mmbench_en_dev_offline", "mathverse_testmini_offline"}:
+            upstream.pop("doc_to_visual")
+            offline.pop("doc_to_visual")
+        if offline_name == "mmbench_en_dev_offline":
+            for key in ("doc_to_text", "process_results"):
+                upstream.pop(key)
+                offline.pop(key)
+        assert _task_semantics(offline) == _task_semantics(upstream)
+
+
+def test_mmbench_offline_adapter_preserves_prompt_and_scoring_inputs() -> None:
+    upstream_root = Path(lmms_utils.__file__).resolve().parent / "tasks/mmbench"
+    upstream = lmms_utils.load_yaml_config(upstream_root / "mmbench_en_dev.yaml")
+    offline = lmms_utils.load_yaml_config(
+        ROOT / "eval_tasks/opd_v1_offline/mmbench_en_dev_offline.yaml"
+    )
+    original_doc = {
+        "index": 1, "question": "Question?", "hint": "Hint.",
+        "A": "first", "B": "second", "answer": "A",
+        "category": "category", "L2-category": "subcategory",
+        "source": "test", "split": "dev",
+    }
+    parquet_doc = {
+        ("l2-category" if key == "L2-category" else key): value
+        for key, value in original_doc.items()
+    }
+    kwargs = offline["lmms_eval_specific_kwargs"]["default"]
+    assert offline["doc_to_text"](parquet_doc, kwargs) == upstream["doc_to_text"](original_doc, kwargs)
+    assert offline["process_results"](parquet_doc, ["A"]) == upstream["process_results"](
+        original_doc, ["A"]
+    )
+
+    image = Image.new("RGB", (2, 3), color=(1, 2, 3))
+    encoded = BytesIO()
+    image.save(encoded, format="PNG")
+    actual = offline["doc_to_visual"]({**parquet_doc, "image": base64.b64encode(encoded.getvalue()).decode()})
+    expected = upstream["doc_to_visual"]({**original_doc, "image": image})
+    assert len(actual) == len(expected) == 1
+    assert actual[0].size == expected[0].size
+    assert actual[0].tobytes() == expected[0].tobytes()
+
+
+def test_mathverse_offline_adapter_preserves_image_bytes() -> None:
+    upstream = lmms_utils.load_yaml_config(
+        Path(lmms_utils.__file__).resolve().parent / "tasks/mathverse/mathverse_testmini.yaml"
+    )
+    offline = lmms_utils.load_yaml_config(
+        ROOT / "eval_tasks/opd_v1_offline/mathverse_testmini_offline.yaml"
+    )
+    image = Image.new("RGB", (2, 3), color=(1, 2, 3))
+    encoded = BytesIO()
+    image.save(encoded, format="PNG")
+    actual = offline["doc_to_visual"]({
+        "image": {"bytes": encoded.getvalue(), "path": "images/example.png"}
+    })
+    expected = upstream["doc_to_visual"]({"image": image})
+    assert len(actual) == len(expected) == 1
+    assert actual[0].size == expected[0].size
+    assert actual[0].tobytes() == expected[0].tobytes()
+    assert offline["doc_to_visual"]({"image": ""}) == []
+
+
+def test_midterm_b6_preserves_independent_v2_and_project15_selection() -> None:
     source = (ROOT / "scripts/eval/run_target_benchmarks_v2.sh").read_text(encoding="utf-8")
     assert 'V2_BENCHMARKS:-gqa,dynamath,viewspatial,mmmu_pro' in source
 

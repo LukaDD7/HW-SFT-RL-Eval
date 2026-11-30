@@ -76,6 +76,18 @@ def validate_protocol_assets(
             raise FileNotFoundError(
                 f"ReMI parquet files not found under {remi_dataset}"
             )
+        for name, relative, pattern in (
+            ("ScienceQA", "ScienceQA-IMG/data", "test-*.parquet"),
+            ("MindCube", "MindCube_lmmseval/full", "combined-*.parquet"),
+            ("MMBench", "MMBench/data", "validation-*.parquet"),
+            ("MathVerse", "MathVerse", "testmini.parquet"),
+        ):
+            data = repo_root / "assets/datasets" / relative
+            if not data.is_dir() or not any(data.glob(pattern)):
+                raise FileNotFoundError(
+                    f"{name} offline parquet files not found. The B6 task reads them "
+                    f"without Hub access; link assets/datasets first. Checked {data}"
+                )
 
     if protocol in {"project15", "project15-complement"}:
         mv_math_replay = repo_root / MV_MATH_REPLAY

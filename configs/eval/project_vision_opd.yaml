@@ -17,6 +17,7 @@ defaults:
   api_key: ${VISION_OPD_API_KEY:-EMPTY}
   output_root: ${DTOPD_EVAL_ROOT:-./eval_runs/vision_opd_project_baseline}
   dataset_root: ${DTOPD_DATASET_ROOT:-./assets/datasets}
+  include_task_path: ${DTOPD_EVAL_TASK_PATH:-eval_tasks/opd_v1_offline}
   prior_raw_root: ${QWEN3VL8B_RAW_ROOT:-./assets/remi_replay/raw_responses}
   seed: 42
   batch_size: 1
@@ -86,7 +87,7 @@ benchmarks:
     contract_name: MindCube-Bench
     category: vqa
     runner: lmms_eval
-    task: mindcube_full
+    task: mindcube_full_offline
     metric_tier: community_standard
     scoring: deterministic_mcq_with_subcategories
     primary_metric: overall_accuracy
@@ -120,7 +121,7 @@ benchmarks:
     contract_name: ScienceQA
     category: vqa
     runner: lmms_eval
-    task: scienceqa_img
+    task: scienceqa_img_offline
     metric_tier: community_standard
     scoring: deterministic_mcq
     primary_metric: exact_match
@@ -166,7 +167,7 @@ benchmarks:
     contract_name: MathVerse
     category: math_science_reasoning
     runner: lmms_eval
-    task: mathverse_testmini
+    task: mathverse_testmini_offline
     metric_tier: community_standard
     scoring: llm_as_judge
     primary_metric: gpt_eval_score
@@ -211,7 +212,7 @@ benchmarks:
     contract_name: MMBench
     category: comprehensive
     runner: lmms_eval
-    task: mmbench_en_dev
+    task: mmbench_en_dev_offline
     metric_tier: community_standard
     scoring: llm_choice_extractor
     primary_metric: gpt_eval_score

@@ -39,7 +39,8 @@ Remove --execute for a non-launching plan. T5 is supported after its aligned GRP
 has been launched through the matching detached supervisor. Training nonzero exit or an
 invalid completion prevents all eval. Smoke failure/result-audit failure prevents full.
 The command returns after starting its own detached supervisor; this does not mean eval
-has completed. Do not add nohup, &, or disown.
+has completed. Do not add nohup, &, or disown. After a failed partial smoke only, use
+--execute --resume-smoke to reuse checkpoint-matched outputs; full outputs never resume.
 EOF
 }
 
@@ -57,6 +58,7 @@ fi
 shift
 ROLE=final
 EXECUTE=0
+RESUME_SMOKE=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --role)
@@ -65,6 +67,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --execute) EXECUTE=1; shift ;;
+    --resume-smoke) RESUME_SMOKE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown argument: $1" ;;
   esac
@@ -86,6 +89,9 @@ ARGS=(
   --poll-seconds "${FOLLOWUP_POLL_SECONDS:-30}"
   --startup-seconds "${FOLLOWUP_STARTUP_SECONDS:-2}"
 )
+if [[ "$RESUME_SMOKE" == "1" ]]; then
+  ARGS+=(--resume-smoke)
+fi
 if [[ -n "${TRAIN_SUPERVISOR_DIR:-}" ]]; then
   ARGS+=(--train-supervisor-dir "$TRAIN_SUPERVISOR_DIR")
 fi
