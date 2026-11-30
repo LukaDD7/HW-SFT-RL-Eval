@@ -16,7 +16,7 @@ comments for pre-registration and status/evidence links, not large logs.
 
 | Task | Paradigm | Contract | Issue | Owner / reviewer | Status |
 | --- | --- | --- | --- | --- | --- |
-| T1 | Base + GRPO | [Task](retraining/t1_base_grpo.md) | Pending browser submission | Unassigned / TBD | Not started |
+| T1 | Base + GRPO | [Task](retraining/t1_base_grpo.md) | Pending browser submission | Unassigned / TBD | [Training complete; five-of-seven interim B6 results](t1_grpo_b6_results.md) |
 | T2 | Base + RLSD/RLRT | [Task](retraining/t2_base_rlsd_rlrt.md) | Pending browser submission | Unassigned / TBD | Not started |
 | T3 | Base + ISO/MOPD + RLSD/RLRT | [Task](retraining/t3_base_iso_mopd_rlsd_rlrt.md) | Pending browser submission | Unassigned / TBD | Not started |
 | T4 | Base + ISO/MOPD | [Task](retraining/t4_base_iso_mopd.md) | Pending browser submission | Unassigned / TBD | Not started |
@@ -142,6 +142,7 @@ the requested set and reject incompatible resume directories.
 
 Full budgets, task versions, scorer rules, output locations, and Project15
 boundaries are in [the canonical protocol](../pinned_eval_protocols_20260916.md).
-Actual GPU evaluations and all five training outcomes remain pending owner
-execution; this workspace currently defines process and verification, not
-experimental results.
+T1 final-step-400 training is complete and its B6 evaluation is in progress; see
+the [five-of-seven interim results and truncation audit](t1_grpo_b6_results.md).
+The complete seven-task audit, independent review, immutable external artifact
+links, and the other training outcomes remain pending.
