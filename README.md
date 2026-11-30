@@ -129,6 +129,12 @@ prompt protocol for safe resume. Project15 retains native prompts (`auto`).
 Detailed protocol rules are in [docs/remi_mv_math_protocol_20260913.md](docs/remi_mv_math_protocol_20260913.md)
 and [docs/eval_protocol_v2_20260904.md](docs/eval_protocol_v2_20260904.md).
 
+Project15 Think scoring reads the final complete `<answer>...</answer>` block
+for GQA, ViewSpatial, MMMU-Pro, ScienceQA, BLINK, MindCube, and MMSI-Bench.
+DynaMath's native verifier receives the reply with earlier answer blocks
+removed. Both Project15 runners keep the original sample replies for audit.
+See [the extraction and comparability notes](docs/eval_protocol_v2_20260904.md#project15-think-answer-scoring).
+
 ## External assets
 
 Use the manifests under `manifests/` to bind this repository to model and data

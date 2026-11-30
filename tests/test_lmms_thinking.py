@@ -5,8 +5,90 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from dual_track_opd.eval import lmms_thinking
 from dual_track_opd.eval.lmms_thinking import adapt_requests, install_adapter
-from dual_track_opd.eval.thinking_adapter import THINKING_SYSTEM_PROMPT
+from dual_track_opd.eval.thinking_adapter import THINKING_SYSTEM_PROMPT, protocol_record
+
+
+@pytest.fixture
+def task_class():
+    class Task:
+        OUTPUT_TYPE = "generate_until"
+
+        def __init__(self, name):
+            self.config = SimpleNamespace(task=name)
+
+        def process_results(self, doc, results, full_docs=None):
+            return results
+
+    lmms_thinking.install_think_scoring(Task)
+    return Task
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("scienceqa_img", "B"), ("blink_counting", "B"), ("mindcube_full_offline", "B"),
+     ("mmsi_bench", "B"), ("mathverse_testmini", "A? <answer>\nB\n</answer>"),
+     ("gqa_v2", "A? <answer>\nB\n</answer>")],
+)
+def test_native_scoring_preserves_raw_samples(task_class, name, expected):
+    raw = "A? <answer>\nB\n</answer>"
+    responses = [[raw]]
+    assert task_class(name).process_results({}, responses) == [[expected]]
+    assert responses == [[raw]]
+
+
+def test_native_scoring_handles_multiple_empty_and_incomplete_tags(task_class):
+    task = task_class("scienceqa_img")
+    assert task.process_results({}, ["<answer>A</answer> checking <answer>B</answer>"]) == ["B"]
+    assert task.process_results({}, ["A? <answer></answer>"]) == [""]
+    assert task.process_results({}, ["A? <answer>B"]) == ["A? <answer>B"]
+    assert task.process_results({}, ["B"]) == ["B"]
+    dyna = task_class("dynamath_reasoning")
+    assert dyna.process_results({}, ["<answer>4</answer><answer>5</answer>"]) == ["<answer>5</answer>"]
+
+
+def test_native_think_reuses_v2_result_scorers(task_class):
+    assert task_class("gqa").process_results({"answer": "no"}, [
+        "The clouds are elsewhere.\n<answer>No.</answer>",
+    ]) == {"exact_match": 1.0}
+    assert task_class("viewspatial").process_results({"answer": "B. right"}, [
+        "A is unlikely.\n<answer>B</answer>\nThat resolves A.",
+    ])["overall_accuracy"]["score"] == 1.0
+    doc = {"id": "fixture", "subject": "test", "answer": "B", "options": "['one', 'two']"}
+    task = task_class("mmmu_pro_standard")
+    assert task.process_results(doc, ["A is tempting. <answer>B</answer>"])["mmmu_acc"]["parsed_pred"] == "B"
+    assert task.process_results(doc, ["A is tempting. <answer>Z</answer>"])["mmmu_acc"]["parsed_pred"] == ""
+    assert task.process_results(doc, ["I could not decide."])["mmmu_acc"]["parsed_pred"] == ""
+
+
+@pytest.mark.parametrize("mode", ["think", "auto", "no-think"])
+def test_entrypoint_installs_scoring_only_for_think(monkeypatch, mode):
+    events = []
+    task = ModuleType("lmms_eval.api.task")
+    task.ConfigurableTask = object
+    cli = ModuleType("lmms_eval.__main__")
+    cli.cli_evaluate = lambda: events.append("evaluate")
+    monkeypatch.setitem(sys.modules, "lmms_eval.api.task", task)
+    monkeypatch.setitem(sys.modules, "lmms_eval.__main__", cli)
+    monkeypatch.setenv("SFT_RL_THINK_MODE", mode)
+    monkeypatch.setattr(lmms_thinking, "install_adapter", lambda: events.append("generate"))
+    monkeypatch.setattr(lmms_thinking, "install_think_scoring", lambda cls: events.append(cls))
+    lmms_thinking.main()
+    assert events == (["generate", object, "evaluate"] if mode == "think" else ["generate", "evaluate"])
+    assert ("lmms_answer_scoring" in protocol_record(mode)) == (mode == "think")
+
+
+@pytest.mark.parametrize("task_name", [
+    "blink_counting", "scienceqa_img_offline", "mathvista_testmini_cot",
+    "mathvista_testmini_format", "mathvista_testmini_solution_offline",
+])
+def test_project15_leaf_accepts_think_prompt(task_name):
+    messages = [{"role": "user", "content": "Which option?"}]
+    args = ("", lambda doc: messages, {}, 0, task_name, "val")
+    request = SimpleNamespace(args=args, arguments=args)
+    adapted = adapt_requests([request], "think")
+    assert adapted[0].arguments[1]({})[0]["role"] == "system"
 
 
 @pytest.mark.parametrize("mode", ["auto", "think", "no-think"])
