@@ -7,6 +7,10 @@ seven-task B6 evaluations, and independent result review. It is not an artifact
 store. Keep datasets, weights, raw outputs, logs, archives, and training code
 outside this repository; link immutable external artifacts instead.
 
+## Current comparison
+
+The [T1/T3 midterm comparison](t1_t3_midterm_comparison.md) contains the slide table and the percentage-point and relative changes for the matched `auto` avg@4 results.
+
 ## Five claimable tasks
 
 There is exactly one GitHub Issue per research task. Follow the meeting split:
