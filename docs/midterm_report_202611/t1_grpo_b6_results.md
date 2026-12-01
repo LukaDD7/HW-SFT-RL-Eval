@@ -10,6 +10,10 @@ are present and its controller result is PASS, subject to the report-validity
 boundary below. No cross-suite macro score or method-superiority claim is made
 here.
 
+The [machine-readable per-seed ledger](t1_grpo_per_seed_results.csv) records all
+completed B6/B15 primary metrics and the two incomplete MindCube seed states.
+All ledger values use the 0–100 scale; empty cells denote no result, never zero.
+
 ## Run identity and protocol
 
 - Task: T1, Base + GRPO.
@@ -100,6 +104,25 @@ The low at-cap rates do not replace the required final sample-level and judge-
 validity review. No completed metric above is marked format-limited on the
 basis of this audit.
 
+## MindCube per-seed interim results
+
+Only seeds 42 and 43 have complete MindCube result JSON files. Their overall
+scores and the incomplete seed states are included in the
+[per-seed CSV](t1_grpo_per_seed_results.csv). Subtask metrics below use the
+same 0–100 display scale. No two-seed mean is reported: these are interim
+per-seed results, not avg@4.
+
+| Seed | Status | Overall | Around | Among | Rotation | Original / effective samples | At-cap / rows (cap 1,024) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 42 | Complete | 34.6507 | 29.2670 | 35.1406 | 35.7077 | 21,154 / 21,154 | 0 / 21,154 |
+| 43 | Complete | 34.6034 | 29.2135 | 35.1022 | 35.5227 | 21,154 / 21,154 | 0 / 21,154 |
+| 44 | Started; no result | — | — | — | — | — | — |
+| 45 | Not started | — | — | — | — | — | — |
+
+Seed 44 started on 2026-11-30 but did not produce a result; seed 45 was not
+started. The two completed repeats have zero at-cap rows under the repository's
+conservative output-token proxy.
+
 ## B15 extension results (separate from B6)
 
 The B15 extension evaluated the same final step-400 checkpoint under
@@ -159,6 +182,9 @@ used above gives:
 | MathVista | 4,096 | 22 / 12,000 | 0.183% |
 | MMVet | 2,048 | 0 / 872 | 0% |
 
+MathVista at-cap counts by seed 42/43/44/45 are **6 / 8 / 4 / 4**, respectively;
+each seed contains 3,000 scored rows across its three prompt variants.
+
 For MV-MATH, the required strict audit reports **22 / 8,036 completion-gated
 rows (0.274%)** and **zero judge-unparsed-or-unextracted rows**. Its
 completion-gated count is not relabeled as the lmms-eval at-cap proxy.
@@ -170,9 +196,10 @@ separate formal-report gates.
 
 ## Pending results and acceptance boundary
 
-- **MindCube:** repeats 0 and 1 have complete result JSON files. Repeat 2
-  started on 2026-11-30 but did not produce a result; `full.log` last changed
-  at 19:05:48 UTC. No partial repeat is reported as an avg@4 result.
+- **MindCube:** seeds 42 and 43 have the complete per-seed results tabulated
+  above. Seed 44 started on 2026-11-30 but did not produce a result; `full.log`
+  last changed at 19:05:48 UTC. Seed 45 was not started. No two-seed mean or
+  avg@4 result is reported.
 - **B15 extension:** all five metrics are tabulated above and the controller
   returned PASS. They remain an independent extension and do not complete B6
   acceptance.
