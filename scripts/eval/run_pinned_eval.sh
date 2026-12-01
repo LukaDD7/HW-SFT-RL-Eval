@@ -2,6 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export HW_EVAL_ROOT="$REPO_ROOT"
 cd "$REPO_ROOT"
 
 usage() {
@@ -20,7 +21,7 @@ Usage:
     bash scripts/eval/run_pinned_eval.sh --protocol project15-extension
 
 Protocols:
-  b6-mixed   Midterm seven: v2 GQA/MMMU-Pro + v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse
+  b6-mixed   Default. Midterm seven: v2 GQA/MMMU-Pro + v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse
   project15  15-task Project15 v1/offline suite
   project15-complement  6 Project15 tasks not covered by the midterm B6
   project15-extension  5 selected tasks, excluding VQA-v2; results stay outside B6
@@ -40,7 +41,7 @@ GPU allocation for b6-mixed and project15-extension:
 EOF
 }
 
-protocol=""
+protocol="b6-mixed"
 think_mode="${EVAL_THINK_MODE:-${SFT_RL_THINK_MODE:-}}"
 
 while [[ $# -gt 0 ]]; do
@@ -67,7 +68,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$protocol" ]] || { usage; exit 2; }
+case "$protocol" in
+  b6-mixed|project15|project15-complement|project15-extension) ;;
+  *) echo "Unknown protocol: $protocol" >&2; usage; exit 2 ;;
+esac
 if [[ -z "$think_mode" ]]; then
   case "$protocol" in
     b6-mixed|project15-extension) think_mode=think ;;
@@ -241,10 +245,5 @@ case "$protocol" in
     SFT_RL_JUDGE_BENCHMARKS="${SFT_RL_JUDGE_BENCHMARKS-mathvista,mmvet}" \
     SFT_RL_EVAL_CONFIG=configs/eval/project15_extension.yaml \
       bash scripts/eval/run_target_benchmarks.sh
-    ;;
-  *)
-    echo "Unknown protocol: $protocol" >&2
-    usage
-    exit 2
     ;;
 esac

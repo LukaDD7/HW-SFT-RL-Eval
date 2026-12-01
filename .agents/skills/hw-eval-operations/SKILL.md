@@ -27,6 +27,28 @@ export DTOPD_DATASET_ROOT=/path/to/local/assets
 export HF_HOME=/path/to/hf_cache
 ```
 
+## Default team evaluation
+
+Sync the HWEval checkout from upstream and use the same HWEval commit across
+the comparison. A separate training repository supplies its exported Hugging
+Face checkpoint through `EVAL_CKPT`. Run from that repository with
+`HW_EVAL_ROOT`, `HW_EVAL_ENV`, the local assets and the judge already configured.
+
+```bash
+EVAL_SMOKE=1 bash "$HW_EVAL_ROOT/scripts/eval/run_pinned_eval.sh" --protocol b6-mixed --think-mode think
+bash "$HW_EVAL_ROOT/scripts/eval/run_pinned_eval.sh" --protocol b6-mixed --think-mode think
+```
+
+Run the full command after inspecting the seven-task smoke results. New formal
+B6 uses GQA, MMMU-Pro, ReMI, ScienceQA, MindCube, MMBench and MathVerse in Think
+mode at temperature 1.0 with four repeats, seeds 42–45. Use a separate run name
+per checkpoint and mode. The runner reads the local GPU allocation. On eight
+cards, B6 uses eight generation GPUs for v2 and seven generation GPUs plus
+one judge for v1. For B15 use `--protocol project15-extension --think-mode think`
+with its own smoke and output groups. Choose another mode for an explicitly
+requested comparison or to reproduce a historical run. Record the HWEval
+commit in the evaluation provenance.
+
 ## Protocols
 
 ### B-segment v2

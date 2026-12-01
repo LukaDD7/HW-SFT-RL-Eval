@@ -56,6 +56,14 @@ Before declaring completion:
 
 ## Evaluation-specific rules
 
+For a new formal HW SFT/RL evaluation, default to the shared seven-task
+`b6-mixed` protocol in `think` mode. Use `scripts/eval/run_pinned_eval.sh` from
+the synced HWEval checkout. For evaluation launched from a training repository,
+`HW_EVAL_ROOT` identifies that checkout and `EVAL_CKPT` identifies the exported
+Hugging Face checkpoint. Pass `--think-mode think` for a generic evaluation
+request. Run smoke first and then full on the allocated GPUs. Select the
+`project15-extension` profile in Think mode when the comparison includes B15.
+
 Use `.agents/skills/hw-eval-operations/SKILL.md` for benchmark work. In
 particular:
 

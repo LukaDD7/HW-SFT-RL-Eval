@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import pytest
 
 from lmms_eval import utils as lmms_utils
 from PIL import Image
@@ -22,6 +23,13 @@ EXPECTED_B6 = {
     "mmbench",
     "mathverse",
 }
+
+
+@pytest.fixture(autouse=True)
+def offline_judge_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("API_TYPE", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "EMPTY")
+    monkeypatch.setenv("OPENAI_API_URL", "http://127.0.0.1:9/v1/chat/completions")
 
 
 def test_canonical_b6_selects_exactly_the_midterm_seven() -> None:
@@ -192,6 +200,7 @@ record = {
         key: os.environ.get(key)
         for key in (
             "EVAL_RUN_NAME",
+            "HW_EVAL_ROOT",
             "V2_BENCHMARKS",
             "SFT_RL_BENCHMARKS",
             "SFT_RL_JUDGE_BENCHMARKS",
@@ -274,10 +283,12 @@ def run_checked(args: list[str], *, env: dict[str, str]) -> None:
 def test_canonical_b6_executes_seven_task_routing(tmp_path: Path) -> None:
     env, trace = trace_runtime(tmp_path)
     env["EVAL_V2_PARALLEL"] = "0"
-    run_checked(
-        ["/bin/bash", str(ROOT / "scripts/eval/run_pinned_eval.sh"), "--protocol", "b6-mixed"],
-        env=env,
+    env["HW_EVAL_ROOT"] = str(tmp_path / "old-checkout")
+    result = subprocess.run(
+        ["/bin/bash", str(ROOT / "scripts/eval/run_pinned_eval.sh")], cwd=tmp_path, env=env,
+        capture_output=True, text=True, timeout=30,
     )
+    assert result.returncode == 0, result.stdout + result.stderr
     records = read_trace(trace)
     bash_calls = [record for record in records if record["role"] == "bash"]
     assert [Path(record["args"][0]).name for record in bash_calls] == [
@@ -288,6 +299,7 @@ def test_canonical_b6_executes_seven_task_routing(tmp_path: Path) -> None:
     assert bash_calls[1]["env"]["SFT_RL_BENCHMARKS"] == "remi,scienceqa,mindcube"
     assert bash_calls[1]["env"]["SFT_RL_JUDGE_BENCHMARKS"] == "mmbench,mathverse"
     assert all(record["env"]["EVAL_RUN_NAME"] == "b6_midterm7_avg4_think" for record in bash_calls)
+    assert all(record["env"]["HW_EVAL_ROOT"] == str(ROOT) for record in bash_calls)
     assert all(record["env"]["EVAL_THINK_MODE"] == record["env"]["SFT_RL_THINK_MODE"] == "think" for record in bash_calls)
 
     remi = next(
