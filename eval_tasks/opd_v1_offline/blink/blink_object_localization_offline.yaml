@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Object_Localization/val-*.parquet
+task: blink_object_localization_offline
+include: _default_template_yaml

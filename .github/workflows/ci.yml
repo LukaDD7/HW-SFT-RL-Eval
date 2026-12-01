@@ -18,7 +18,11 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e ".[dev]"
       - name: Install pinned lmms-eval runtime
-        run: python -m pip install -c environment/constraints-ci.txt "git+https://github.com/EvolvingLMMs-Lab/lmms-eval@88b23e2bfa16a1edbc16e9e238ed82130b3a4f56"
+        run: |
+          git init "$RUNNER_TEMP/lmms-eval"
+          git -C "$RUNNER_TEMP/lmms-eval" fetch --depth=1 https://github.com/EvolvingLMMs-Lab/lmms-eval.git 88b23e2bfa16a1edbc16e9e238ed82130b3a4f56
+          git -C "$RUNNER_TEMP/lmms-eval" checkout --detach FETCH_HEAD
+          python -m pip install -c environment/constraints-ci.txt -e "$RUNNER_TEMP/lmms-eval"
       - run: pytest -q
 
   mmbench-patch-check:

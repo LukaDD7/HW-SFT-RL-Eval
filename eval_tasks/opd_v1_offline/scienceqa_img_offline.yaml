@@ -19,6 +19,11 @@ metric_list:
     ignore_case: true
     ignore_punctuation: true
 process_results: !function lmms_eval.tasks.scienceqa.utils.sqa_process_results
+metadata:
+  - version: 0.0
+model_specific_generation_kwargs:
+  llava:
+    image_aspect_ratio: original
 lmms_eval_specific_kwargs:
   default:
     format: default

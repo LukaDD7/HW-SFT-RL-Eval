@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import signal
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -220,7 +223,7 @@ def _model_args(
             "base_url": api_base,
             "api_key": defaults.get("api_key", "EMPTY"),
             "timeout": 600,
-            "num_concurrent": defaults.get("workers", 8),
+            "num_concurrent": _client_workers(defaults),
             "httpx_trust_env": "false",
         }
     elif backend == "async_openai":
@@ -247,6 +250,13 @@ def _model_args(
     return ",".join(f"{key}={value}" for key, value in values.items())
 
 
+def _client_workers(defaults: Mapping[str, Any]) -> int:
+    workers = int(os.environ.get("EVAL_CLIENT_WORKERS") or defaults.get("workers", 8))
+    if workers < 1:
+        raise ValueError("Evaluation request concurrency must be positive")
+    return workers
+
+
 def generation_budget(spec: BenchmarkSpec) -> int:
     """Resolve the same per-benchmark budget for every prompt mode and runner."""
     budget = int(os.environ.get("SFT_RL_MAX_NEW_TOKENS_OVERRIDE", "") or spec.max_new_tokens)
@@ -262,6 +272,38 @@ def validate_resume_budgets(previous: Mapping[str, int] | None, current: Mapping
                 f"resume generation budget mismatch for {benchmark_id}: "
                 f"current={budget}, prior={(previous or {}).get(benchmark_id)}. Use a new run directory."
             )
+
+
+def validate_resume_benchmarks(
+    previous: Mapping[str, Any], current: Sequence[str]
+) -> None:
+    """Prevent results from a different benchmark selection entering a resumed manifest."""
+    current_ids = [str(benchmark_id) for benchmark_id in current]
+    requested = previous.get("requested_benchmarks")
+    if requested is not None:
+        matches = (
+            isinstance(requested, list)
+            and len(requested) == len(current_ids)
+            and {str(benchmark_id) for benchmark_id in requested} == set(current_ids)
+        )
+        if not matches:
+            raise ValueError(
+                "resume benchmark set mismatch: "
+                f"current={current_ids}, prior requested={requested}. Use a new run directory."
+            )
+        return
+
+    previous_ids = {
+        str(record.get("benchmark_id"))
+        for record in previous.get("runs", [])
+    }
+    unexpected = previous_ids - set(current_ids)
+    if unexpected:
+        raise ValueError(
+            "resume benchmark set mismatch: "
+            f"prior run contains benchmarks outside the current request: {sorted(unexpected)}. "
+            "Use a new run directory."
+        )
 
 
 def build_command(
@@ -374,7 +416,7 @@ def build_command(
             "--seed",
             str(int(defaults.get("seed", 42)) + repeat_index),
             "--workers",
-            str(defaults.get("workers", 8)),
+            str(_client_workers(defaults)),
             "--resume",
         ]
         if limit is not None:
@@ -567,6 +609,70 @@ def _save_manifest(manifest_path: Path, manifest: dict[str, Any]) -> None:
     tmp.replace(manifest_path)
 
 
+def _adopt_completed_judged_sidecar(
+    args: argparse.Namespace, *, output_root: Path, checkpoint: str,
+) -> None:
+    if args.resume_from or not args.run_name or os.environ.get("HW_EVAL_JUDGED_SIDECAR_WORKER") == "1":
+        return
+    run_dir = output_root / args.run_name
+    state_dir = output_root / ".b6_sidecars" / args.run_name
+    owner_path = state_dir / "owner.json"
+    if not owner_path.exists() and not owner_path.is_symlink():
+        return
+    if state_dir.is_symlink() or owner_path.is_symlink() or not owner_path.is_file():
+        raise ValueError(f"Unsafe judged-sidecar state: {state_dir}")
+    owner = json.loads(owner_path.read_text(encoding="utf-8"))
+    if (
+        owner.get("kind") != "midterm_b6_judged_sidecar_owner"
+        or owner.get("run_name") != args.run_name
+        or Path(owner.get("run_dir", "")) != run_dir
+    ):
+        raise ValueError(f"Judged-sidecar owner does not match this run: {owner_path}")
+
+    timeout = float(os.environ.get("HW_EVAL_SIDECAR_WAIT_SECONDS", "86400"))
+    if not math.isfinite(timeout) or timeout < 0:
+        raise ValueError("HW_EVAL_SIDECAR_WAIT_SECONDS must be finite and nonnegative")
+    deadline = time.monotonic() + timeout
+    with (state_dir / "sidecar.lock").open("a+b") as lock:
+        while True:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting for judged sidecar: {run_dir}")
+                time.sleep(1.0)
+        try:
+            handoff_path = run_dir / "sidecar_handoff.json"
+            manifest_path = run_dir / "run_manifest.json"
+            if (
+                run_dir.is_symlink()
+                or handoff_path.is_symlink()
+                or not handoff_path.is_file()
+                or manifest_path.is_symlink()
+                or not manifest_path.is_file()
+            ):
+                raise ValueError(f"Judged sidecar did not produce a complete handoff: {run_dir}")
+            handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+            manifest_record = handoff.get("manifest", {})
+            if (
+                handoff.get("kind") != "midterm_b6_judged_sidecar_handoff"
+                or handoff.get("status") != "PASS"
+                or handoff.get("phase") != "full"
+                or handoff.get("run_name") != args.run_name
+                or Path(handoff.get("run_dir", "")) != run_dir
+                or Path(handoff.get("checkpoint", "")) != Path(checkpoint)
+                or manifest_record.get("path") != str(manifest_path)
+                or manifest_record.get("bytes") != manifest_path.stat().st_size
+                or manifest_record.get("sha256") != hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+            ):
+                raise ValueError(f"Judged-sidecar handoff failed identity checks: {handoff_path}")
+            args.resume_from = str(run_dir)
+            print(f"[sidecar] adopting audited judged results from {run_dir}", flush=True)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def run_suite(args: argparse.Namespace) -> int:
     global _interrupted
 
@@ -587,6 +693,10 @@ def run_suite(args: argparse.Namespace) -> int:
     checkpoint = str(Path(args.checkpoint or suite.defaults["checkpoint"]).expanduser())
     api_base = str(args.api_base or suite.defaults["api_base"])
     timestamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S_%z")
+    output_root = Path(os.path.abspath(os.path.expanduser(
+        args.output_root or suite.defaults["output_root"]
+    )))
+    _adopt_completed_judged_sidecar(args, output_root=output_root, checkpoint=checkpoint)
 
     # ---- resume logic ---------------------------------------------------
     existing_manifest: dict[str, Any] | None = None
@@ -600,6 +710,10 @@ def run_suite(args: argparse.Namespace) -> int:
             raise FileNotFoundError(f"manifest not found in resume directory: {manifest_candidate}")
         existing_manifest = json.loads(manifest_candidate.read_text(encoding="utf-8"))
         validate_resume_protocol(existing_manifest.get("thinking_protocol"), thinking_protocol)
+        validate_resume_benchmarks(
+            existing_manifest,
+            [spec.benchmark_id for spec in specs],
+        )
         validate_resume_budgets(
             existing_manifest.get("generation_budgets"),
             {spec.benchmark_id: generation_budget(spec) for spec in specs},
@@ -693,6 +807,7 @@ def run_suite(args: argparse.Namespace) -> int:
         manifest: dict[str, Any] = {
             "suite": suite.raw.get("suite", {}),
             "profile": args.profile,
+            "requested_benchmarks": [spec.benchmark_id for spec in specs],
             "run_name": run_name,
             "started_at": datetime.now().astimezone().isoformat(),
             "repo": _git_state(repo_root),

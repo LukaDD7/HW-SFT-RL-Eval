@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Jigsaw/val-*.parquet
+task: blink_jigsaw_offline
+include: _default_template_yaml

@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Multi-view_Reasoning/val-*.parquet
+task: blink_multi_view_reasoning_offline
+include: _default_template_yaml

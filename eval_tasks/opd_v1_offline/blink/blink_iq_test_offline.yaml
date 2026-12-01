@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/IQ_Test/val-*.parquet
+task: blink_iq_test_offline
+include: _default_template_yaml

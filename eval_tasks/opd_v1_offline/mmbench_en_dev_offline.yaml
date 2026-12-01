@@ -1,0 +1,35 @@
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    dev: assets/datasets/MMBench/data/validation-*.parquet
+task: mmbench_en_dev_offline
+test_split: dev
+tag:
+  - public_eval_qwen3_5_family
+doc_to_visual: !function mmbench_utils.mmbench_doc_to_visual
+doc_to_text: !function mmbench_utils.mmbench_doc_to_text
+doc_to_target: answer
+process_results: !function mmbench_utils.mmbench_process_results
+model_specific_generation_kwargs:
+  llava:
+    image_aspect_ratio: original
+output_type: generate_until
+generation_kwargs:
+  until:
+    - "ASSISTANT:"
+  max_new_tokens: 1024
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    post_prompt: "\nAnswer with the option's letter from the given choices directly."
+metric_list:
+  - metric: gpt_eval_score
+    aggregation: !function lmms_eval.tasks.mmbench.en_utils.mmbench_aggregate_dev_results_eval
+    higher_is_better: true
+  - metric: submission
+    aggregation: !function lmms_eval.tasks.mmbench.en_utils.mmbench_aggregate_dev_results_submission
+    higher_is_better: true
