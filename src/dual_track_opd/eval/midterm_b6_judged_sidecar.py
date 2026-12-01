@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from .midterm_b6_followup import (
     JOB_KIND as FOLLOWUP_JOB_KIND,
+    STATUS_KIND as FOLLOWUP_STATUS_KIND,
     _absolute,
     _evaluation_environment,
     _file_record,
@@ -37,7 +38,31 @@ def _progress(job_dir: Path, phase: str, **details: Any) -> None:
     }, overwrite=True)
 
 
-def _candidate_source_jobs(eval_root: Path, task: str) -> list[Path]:
+def completed_followup(job_dir: Path) -> bool:
+    status_path = job_dir / "status.json"
+    validation_path = job_dir / "full_validation.json"
+    if not status_path.is_file() or not validation_path.is_file():
+        return False
+    status = _load_json(status_path)
+    validation = _load_json(validation_path)
+    return (
+        status.get("kind") == FOLLOWUP_STATUS_KIND
+        and status.get("status") == "exited"
+        and type(status.get("returncode")) is int
+        and status["returncode"] == 0
+        and validation.get("kind") == "midterm_b6_result_audit"
+        and validation.get("phase") == "full"
+        and validation.get("status") == "PASS"
+    )
+
+
+def _available_followup(job_dir: Path, phase: str | None, include_completed: bool) -> bool:
+    if phase == "RUNNING_FULL":
+        return not (job_dir / "status.json").exists() and not (job_dir / "full_process.json").exists()
+    return include_completed and phase == "COMPLETED" and completed_followup(job_dir)
+
+
+def _candidate_source_jobs(eval_root: Path, task: str, *, include_completed: bool = False) -> list[Path]:
     candidates = []
     jobs_root = eval_root / "followup_jobs"
     if not jobs_root.is_dir():
@@ -53,22 +78,22 @@ def _candidate_source_jobs(eval_root: Path, task: str) -> list[Path]:
             job.get("kind") == FOLLOWUP_JOB_KIND
             and job.get("task") == task
             and job.get("mode") == "full"
-            and progress.get("phase") == "RUNNING_FULL"
-            and not (job_dir / "status.json").exists()
-            and not (job_dir / "full_process.json").exists()
+            and _available_followup(job_dir, progress.get("phase"), include_completed)
         ):
             candidates.append(job_dir)
     return candidates
 
 
-def bind_source_job(eval_root: Path, task: str, followup_job_dir: str | None) -> tuple[Path, dict[str, Any]]:
+def bind_source_job(
+    eval_root: Path, task: str, followup_job_dir: str | None, *, include_completed: bool = False,
+) -> tuple[Path, dict[str, Any]]:
     if followup_job_dir:
         source_dir = _absolute(followup_job_dir)
     else:
-        candidates = _candidate_source_jobs(eval_root, task)
+        candidates = _candidate_source_jobs(eval_root, task, include_completed=include_completed)
         if len(candidates) != 1:
             raise ValueError(
-                f"Expected exactly one active {task} full follow-up, found {len(candidates)}; "
+                f"Expected exactly one eligible {task} full follow-up, found {len(candidates)}; "
                 "use --followup-job-dir to select it explicitly"
             )
         source_dir = candidates[0]
@@ -84,11 +109,9 @@ def bind_source_job(eval_root: Path, task: str, followup_job_dir: str | None) ->
         or job.get("mode") != "full"
         or _absolute(job.get("job_dir", "")) != source_dir
         or progress.get("kind") != FOLLOWUP_JOB_KIND
-        or progress.get("phase") != "RUNNING_FULL"
-        or (source_dir / "status.json").exists()
-        or (source_dir / "full_process.json").exists()
+        or not _available_followup(source_dir, progress.get("phase"), include_completed)
     ):
-        raise ValueError(f"Follow-up is not an active matching full B6 job: {source_dir}")
+        raise ValueError(f"Follow-up is not an eligible matching full B6 job: {source_dir}")
     training = _load_json(source_dir / "training_validation.json")
     smoke = _load_json(source_dir / "smoke_validation.json")
     checkpoint = _absolute(training.get("selected_checkpoint", ""))
@@ -109,6 +132,8 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
     eval_root = _absolute(args.eval_root)
     eval_env = _absolute(args.eval_env)
     source_path, source_job = bind_source_job(eval_root, args.task, args.followup_job_dir)
+    if source_job["eval"]["environment"].get("EVAL_GPU_IDS"):
+        raise ValueError("The source follow-up already schedules judging within its GPU allocation")
     if _absolute(source_job["paths"]["hw_root"]) != hw_root:
         raise ValueError("Sidecar HWEval root differs from the bound follow-up")
     training = _load_json(source_path.parent / "training_validation.json")

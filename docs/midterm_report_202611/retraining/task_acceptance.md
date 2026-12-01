@@ -81,7 +81,7 @@ EVAL_CKPT=/path/to/immutable/checkpoint \
 EVAL_RUN_NAME=<arm_id>_<mode>_midterm7_avg4 \
 HW_EVAL_ENV=/path/to/env \
 DTOPD_EVAL_ROOT=/path/to/external/results \
-bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode auto
+bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode think
 ```
 
 Use `EVAL_SMOKE=1` with a distinct smoke output root or run name for the

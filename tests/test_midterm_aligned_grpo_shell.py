@@ -9,12 +9,23 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/hpc/run_midterm_aligned_grpo.sh"
-DUAL_ROOT = Path("/inspire/hdd/global_user/mengweicheng-240108120092/lzy/projects/Dual-Track-OPD")
+LOCAL_DUAL_ROOT = Path(os.environ.get("DUAL_ROOT") or ROOT.with_name("Dual-Track-OPD"))
 
 
 @pytest.fixture
 def shell_assets(tmp_path: Path) -> dict:
     storage = tmp_path / "storage"
+    dual_root = tmp_path / "Dual-Track-OPD"
+    for name in (
+        "scripts/sft_rl/run_midterm.py",
+        "scripts/sft_rl/audit_aligned_rewards.py",
+        "configs/data/midterm_rl_aligned_v2.yaml",
+        "configs/experiment/midterm_t1_base_grpo_aligned_v2.yaml",
+        "configs/experiment/midterm_t5_base_sft_grpo_aligned_v2.yaml",
+    ):
+        file = dual_root / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
     log = tmp_path / "calls.jsonl"
     train_python = tmp_path / "train-python"
     train_python.write_text("""#!/usr/bin/env python3
@@ -29,11 +40,12 @@ if sys.argv[1] == "-m" and os.environ.get("REAL_BACKGROUND") == "1":
     for key in ("DUAL_ROOT", "RUN_ROOT", "STORAGE_ROOT", "TRAIN_PYTHON", "PYTHONPATH"):
         env.pop(key, None)
     env.update({
+        "DUAL_ROOT": str(dual_root),
         "TRAIN_PYTHON": str(train_python), "STORAGE_ROOT": str(storage),
         "RUN_ROOT": str(storage / "own-runs"), "HF_HOME": str(storage / "hf-cache"),
         "TRAIN_CALL_LOG": str(log),
     })
-    return {"root": tmp_path, "env": env, "log": log, "storage": storage}
+    return {"root": tmp_path, "env": env, "log": log, "storage": storage, "dual_root": dual_root}
 
 
 def invoke(assets: dict, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -66,12 +78,13 @@ def test_own_training_python_is_preconfigured_without_original_assets() -> None:
 
 
 def test_t1_dry_run_and_execute_use_real_own_pipeline(shell_assets: dict) -> None:
+    dual_root = shell_assets["dual_root"]
     invoke(shell_assets, "T1", "smoke")
     recorded = calls(shell_assets)
     assert [Path(call["argv"][0]).name for call in recorded] == ["run_midterm.py", "audit_aligned_rewards.py", "run_midterm.py", "run_midterm.py", "run_midterm.py", "run_midterm.py"]
     assert [call["argv"][1] for call in recorded if Path(call["argv"][0]).name == "run_midterm.py"] == ["prepare", "inspect", "inspect", "inspect", "run"]
     prepare, audit, inspect, _, filter_inspect, run = [call["argv"] for call in recorded]
-    assert prepare[0] == str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")
+    assert prepare[0] == str(dual_root / "scripts/sft_rl/run_midterm.py")
     assert field(prepare[1:], "--config").endswith("midterm_t1_base_grpo_aligned_v2.yaml")
     assert field(audit[1:], "--config").endswith("midterm_rl_aligned_v2.yaml")
     assert field(inspect[1:], "--max-rows") == "4"
@@ -79,10 +92,10 @@ def test_t1_dry_run_and_execute_use_real_own_pipeline(shell_assets: dict) -> Non
     assert field(filter_inspect[1:], "--require-min-rows") == "25600"
     assert field(filter_inspect[1:], "--output").endswith("setup/t1-rl-filter.json")
     assert "--filter-overlong-prompts" in filter_inspect and "--reuse-output" in filter_inspect
-    assert run[0] == str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")
+    assert run[0] == str(dual_root / "scripts/sft_rl/run_midterm.py")
     assert field(run[1:], "--stage") == "grpo" and field(run[1:], "--mode") == "smoke"
     assert "--execute" not in run
-    assert recorded[0]["pythonpath"].startswith(str(DUAL_ROOT / "src"))
+    assert recorded[0]["pythonpath"].startswith(str(dual_root / "src"))
     assert recorded[0]["offline"] == "1"
 
     invoke(shell_assets, "T1", "smoke", "--execute")
@@ -90,16 +103,20 @@ def test_t1_dry_run_and_execute_use_real_own_pipeline(shell_assets: dict) -> Non
     execute = launch_record["argv"]
     assert execute[:3] == ["-m", "dual_track_opd.midterm_rl.background", "launch"]
     run = execute[execute.index("--") + 2:]
-    assert run[0] == str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")
+    assert run[0] == str(dual_root / "scripts/sft_rl/run_midterm.py")
     assert "--execute" in run
     assert launch_record["lock_fd"].isdigit()
-    assert field(execute, "--cwd") == str(DUAL_ROOT)
+    assert field(execute, "--cwd") == str(dual_root)
     assert Path(field(execute, "--log")).is_relative_to(shell_assets["storage"])
 
 
 def test_real_shell_detaches_and_records_fake_training_exit(shell_assets: dict) -> None:
     import time
 
+    source = LOCAL_DUAL_ROOT / "src"
+    if not (source / "dual_track_opd/midterm_rl/background.py").is_file():
+        pytest.skip("Detached training integration requires a Dual-Track-OPD checkout")
+    (shell_assets["dual_root"] / "src").symlink_to(source.resolve(), target_is_directory=True)
     shell_assets["env"]["REAL_BACKGROUND"] = "1"
     shell_assets["env"]["PATH"] = f"{Path(sys.executable).parent}:{shell_assets['env']['PATH']}"
     result = invoke(shell_assets, "T1", "smoke", "--execute")
@@ -113,7 +130,8 @@ def test_real_shell_detaches_and_records_fake_training_exit(shell_assets: dict) 
     assert receipt["lock_fd_inherited"] is True
     assert isinstance(receipt["pid"], int) and receipt["pid"] > 0
     assert "BACKGROUND_RETURNCODE=0" in Path(receipt["log"]).read_text()
-    runner = [call for call in calls(shell_assets) if call["argv"][:1] == [str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")]][-1]
+    runner_path = str(shell_assets["dual_root"] / "scripts/sft_rl/run_midterm.py")
+    runner = [call for call in calls(shell_assets) if call["argv"][:1] == [runner_path]][-1]
     assert runner["argv"][1] == "run" and "--execute" in runner["argv"]
 
 
@@ -162,7 +180,7 @@ def test_explicit_human_review_wiring(shell_assets: dict) -> None:
     assert calls(shell_assets) == []
     invoke(shell_assets, "T1", "approve-smoke", "--reviewer", "reviewer-a", "--confirm-semantic-smoke")
     review = calls(shell_assets)[-1]["argv"]
-    assert review[0] == str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")
+    assert review[0] == str(shell_assets["dual_root"] / "scripts/sft_rl/run_midterm.py")
     assert review[1] == "review-smoke" and field(review[2:], "--stage") == "grpo"
     assert field(review[2:], "--reviewer") == "reviewer-a"
     assert "--execute" not in review
@@ -177,7 +195,7 @@ def test_cleanup_requires_explicit_execute_and_uses_audited_pipeline(shell_asset
 
     invoke(shell_assets, "T1", "cleanup-smoke", "--execute")
     cleanup = calls(shell_assets)[-1]["argv"]
-    assert cleanup[0] == str(DUAL_ROOT / "scripts/sft_rl/run_midterm.py")
+    assert cleanup[0] == str(shell_assets["dual_root"] / "scripts/sft_rl/run_midterm.py")
     assert cleanup[1] == "cleanup-smoke"
     assert field(cleanup[2:], "--config").endswith("midterm_t1_base_grpo_aligned_v2.yaml")
     assert "--execute" not in cleanup

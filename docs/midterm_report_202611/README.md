@@ -138,7 +138,8 @@ exact` with a complete 2,600-row denominator in every repeat. MMBench and
 MathVerse need judge/scorer provenance. Every result needs four repeat metrics,
 sample counts, truncation counts/rates, and external raw-output links.
 
-Use a unique run name; the new default is `b6_midterm7_avg4`. Run a seven-task
+Formal runs default to Think with run name `b6_midterm7_avg4_think`. Use a unique run
+name for each checkpoint and prompt mode. Run a seven-task
 smoke before full evaluation. DynaMath and ViewSpatial remain available in the
 independent historical v2 protocol but are not midterm B6. Historical six-task
 results are not equivalent to the new seven-task aggregate. Manifests record

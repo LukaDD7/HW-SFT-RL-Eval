@@ -223,7 +223,7 @@ def _model_args(
             "base_url": api_base,
             "api_key": defaults.get("api_key", "EMPTY"),
             "timeout": 600,
-            "num_concurrent": defaults.get("workers", 8),
+            "num_concurrent": _client_workers(defaults),
             "httpx_trust_env": "false",
         }
     elif backend == "async_openai":
@@ -248,6 +248,13 @@ def _model_args(
     else:
         raise ValueError(f"unsupported inference backend: {backend}")
     return ",".join(f"{key}={value}" for key, value in values.items())
+
+
+def _client_workers(defaults: Mapping[str, Any]) -> int:
+    workers = int(os.environ.get("EVAL_CLIENT_WORKERS") or defaults.get("workers", 8))
+    if workers < 1:
+        raise ValueError("Evaluation request concurrency must be positive")
+    return workers
 
 
 def generation_budget(spec: BenchmarkSpec) -> int:
@@ -409,7 +416,7 @@ def build_command(
             "--seed",
             str(int(defaults.get("seed", 42)) + repeat_index),
             "--workers",
-            str(defaults.get("workers", 8)),
+            str(_client_workers(defaults)),
             "--resume",
         ]
         if limit is not None:

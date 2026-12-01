@@ -18,7 +18,9 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any, Mapping
 
+from .gpu_resources import resolve_gpu_ids
 from .project_summary import _result_jsons, summarize_run
+from .thinking_adapter import VALID_MODES, formal_think_mode
 
 
 JOB_KIND = "midterm_b6_eval_followup"
@@ -243,6 +245,13 @@ def _runtime_environment(
         "DTOPD_DATASET_ROOT",
         "EVAL_HF_CACHE",
         "SFT_RL_JUDGE_HF",
+        "EVAL_WORKERS_PER_GPU",
+        "EVAL_GPU",
+        "EVAL_V2_SECOND_GPU",
+        "EVAL_JUDGE_GPU",
+        "EVAL_PORT",
+        "EVAL_V2_SECOND_PORT",
+        "EVAL_JUDGE_PORT",
     ) if key in environment}
     defaults = {
         "HW_EVAL_ROOT": str(hw_root),
@@ -263,6 +272,9 @@ def _runtime_environment(
         "TOKENIZERS_PARALLELISM": "false",
     }
     values = {**defaults, **values}
+    values["EVAL_GPU_IDS"] = ",".join(resolve_gpu_ids(environment))
+    if values["EVAL_GPU_IDS"]:
+        values["EVAL_V2_PARALLEL"] = "0"
     values["SFT_RL_CUDA_TOOLCHAIN"] = values.get("EVAL_CUDA_TOOLCHAIN", "")
     values["HF_HOME"] = str(environment.get("HF_HOME", values.get("EVAL_HF_CACHE", "")))
     values["SFT_RL_HF_CACHE"] = values.get("EVAL_HF_CACHE", values["HF_HOME"])
@@ -271,8 +283,6 @@ def _runtime_environment(
         raise ValueError("DTOPD_DATASET_ROOT and EVAL_HF_CACHE are required")
     if not values["SFT_RL_JUDGE_HF"] or not values["EVAL_CUDA_TOOLCHAIN"]:
         raise ValueError("SFT_RL_JUDGE_HF and EVAL_CUDA_TOOLCHAIN are required")
-    if values["EVAL_V2_PARALLEL"] != "1":
-        raise ValueError("The follow-up requires the canonical two-shard v2 runner")
     gpu_keys = ("EVAL_GPU", "EVAL_V2_SECOND_GPU", "EVAL_JUDGE_GPU")
     port_keys = ("EVAL_PORT", "EVAL_V2_SECOND_PORT", "EVAL_JUDGE_PORT")
     if len({values[key] for key in gpu_keys}) != 3:
@@ -308,8 +318,10 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
     _required_executable(train_python, "Training Python")
     _required_executable(eval_env / "bin/python", "Evaluation Python")
     _required_executable(eval_env / "bin/vllm", "Evaluation vLLM")
+    settings = args.environment if args.environment is not None else os.environ
+    think_mode = formal_think_mode(settings, getattr(args, "think_mode", None))
     environment = _runtime_environment(
-        args.environment if args.environment is not None else os.environ,
+        settings,
         hw_root=hw_root, dual_root=dual_root, run_root=run_root,
         eval_root=eval_root, eval_env=eval_env,
     )
@@ -331,6 +343,8 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", job_id):
         raise ValueError(f"Unsafe follow-up job id: {job_id!r}")
     run_name = f"midterm_{task.lower()}_grpo_full_{args.role}_b6_avg4"
+    if think_mode != "auto":
+        run_name += f"_{think_mode}"
     return {
         "schema_version": 1,
         "kind": JOB_KIND,
@@ -358,7 +372,7 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
         "startup_seconds": float(args.startup_seconds),
         "eval": {
             "protocol": "b6-mixed",
-            "think_mode": "auto",
+            "think_mode": think_mode,
             "run_name": run_name,
             "repeat_count": REPEATS,
             "seeds": list(SEEDS),
@@ -374,7 +388,7 @@ def plan_summary(job: Mapping[str, Any]) -> dict[str, Any]:
     base = job["eval"]["run_name"]
     command = [
         "bash", job["paths"]["canonical_runner"],
-        "--protocol", "b6-mixed", "--think-mode", "auto",
+        "--protocol", "b6-mixed", "--think-mode", job["eval"].get("think_mode", "auto"),
     ]
     return {
         "kind": JOB_KIND,
@@ -383,6 +397,7 @@ def plan_summary(job: Mapping[str, Any]) -> dict[str, Any]:
         "task": job["task"],
         "role": job["role"],
         "resume_smoke": job["resume_smoke"],
+        "think_mode": job["eval"].get("think_mode", "auto"),
         "training_supervisor": job["training_supervisor"]["path"],
         "training_status_path": job["training_supervisor"]["status_path"],
         "job_dir": job["job_dir"],
@@ -392,10 +407,11 @@ def plan_summary(job: Mapping[str, Any]) -> dict[str, Any]:
         "smoke_run_names": [path.name for path in evaluation_directories(job, "smoke")],
         "full_run_names": [path.name for path in evaluation_directories(job, "full")],
         "resources": {
-            key: job["eval"]["environment"][key]
+            key: job["eval"]["environment"].get(key)
             for key in (
                 "EVAL_GPU", "EVAL_V2_SECOND_GPU", "EVAL_JUDGE_GPU",
                 "EVAL_PORT", "EVAL_V2_SECOND_PORT", "EVAL_JUDGE_PORT",
+                "EVAL_GPU_IDS", "EVAL_WORKERS_PER_GPU",
             )
         },
         "gates": [
@@ -618,13 +634,14 @@ def evaluation_directories(job: Mapping[str, Any], phase: str) -> list[Path]:
     base = job["eval"]["run_name"]
     suffix = "_smoke" if phase == "smoke" else ""
     root = Path(job["paths"]["eval_root"])
-    return [
+    paths = [
         root / f"{base}{suffix}",
         root / f"{base}{suffix}_nojudge",
         root / f"{base}{suffix}_judged",
-        root / f"{base}_v2a{suffix}",
-        root / f"{base}_v2b{suffix}",
     ]
+    if not job["eval"]["environment"].get("EVAL_GPU_IDS"):
+        paths.extend((root / f"{base}_v2a{suffix}", root / f"{base}_v2b{suffix}"))
+    return paths
 
 
 def _evaluation_environment(job: Mapping[str, Any], phase: str, checkpoint: str) -> dict[str, str]:
@@ -632,7 +649,8 @@ def _evaluation_environment(job: Mapping[str, Any], phase: str, checkpoint: str)
     environment.update(job["eval"]["environment"])
     for key in (
         "EVAL_LIMIT", "SFT_RL_LIMIT", "EVAL_SMOKE", "SFT_RL_SMOKE",
-        "SFT_RL_MAX_NEW_TOKENS_OVERRIDE",
+        "SFT_RL_MAX_NEW_TOKENS_OVERRIDE", "EVAL_CLIENT_WORKERS", "EVAL_DATA_PARALLEL_SIZE",
+        "SFT_RL_PARALLEL_GROUPS",
     ):
         environment.pop(key, None)
     if phase == "smoke":
@@ -644,8 +662,9 @@ def _evaluation_environment(job: Mapping[str, Any], phase: str, checkpoint: str)
         "EVAL_CKPT": checkpoint,
         "EVAL_RUN_NAME": job["eval"]["run_name"],
         "EVAL_SERVED_MODEL": f"midterm-{job['task'].lower()}-grpo-full-{job['role']}",
-        "EVAL_THINK_MODE": "auto",
-        "SFT_RL_THINK_MODE": "auto",
+        "EVAL_THINK_MODE": job["eval"].get("think_mode", "auto"),
+        "SFT_RL_THINK_MODE": job["eval"].get("think_mode", "auto"),
+        "EVAL_GPU_IDS": job["eval"]["environment"].get("EVAL_GPU_IDS", ""),
         "DTOPD_EVAL_ROOT": job["paths"]["eval_root"],
         "PYTHONPATH": str(Path(job["paths"]["hw_root"]) / "src"),
         "HF_HUB_OFFLINE": "1",
@@ -840,7 +859,7 @@ def audit_b6_outputs(
             or manifest.get("sampling_temperature") != 1.0
             or manifest.get("protocol") != "avg@4"
             or manifest.get("judge_policy") != group.judge_policy
-            or manifest.get("thinking_protocol", {}).get("mode") != "auto"
+            or manifest.get("thinking_protocol", {}).get("mode") != job["eval"].get("think_mode", "auto")
             or _absolute(manifest.get("checkpoint_path", "")) != expected_checkpoint
         ):
             raise ValueError(f"{phase} {group.name} manifest violates the B6 protocol: {manifest_path}")
@@ -909,7 +928,7 @@ def audit_b6_outputs(
         "validated_at_utc": _utc_now(),
         "checkpoint": str(expected_checkpoint),
         "protocol": "b6-mixed",
-        "think_mode": "auto",
+        "think_mode": job["eval"].get("think_mode", "auto"),
         "repeat_count": REPEATS,
         "seeds": list(SEEDS),
         "temperature": 1.0,
@@ -948,7 +967,7 @@ def _run_evaluation(job: Mapping[str, Any], phase: str, checkpoint: str) -> dict
                 or manifest.get("repeat_count") != REPEATS
                 or manifest.get("sampling_temperature") != 1.0
                 or manifest.get("protocol") != "avg@4"
-                or manifest.get("thinking_protocol", {}).get("mode") != "auto"
+                or manifest.get("thinking_protocol", {}).get("mode") != job["eval"].get("think_mode", "auto")
             ):
                 raise ValueError(f"Smoke resume identity mismatch: {manifest_path}")
             resume_manifests.append(_file_record(manifest_path))
@@ -960,7 +979,7 @@ def _run_evaluation(job: Mapping[str, Any], phase: str, checkpoint: str) -> dict
         })
     command = [
         "bash", job["paths"]["canonical_runner"],
-        "--protocol", "b6-mixed", "--think-mode", "auto",
+        "--protocol", "b6-mixed", "--think-mode", job["eval"].get("think_mode", "auto"),
     ]
     environment = _evaluation_environment(job, phase, checkpoint)
     log_path = job_dir / f"{phase}.log"
@@ -984,6 +1003,7 @@ def _run_evaluation(job: Mapping[str, Any], phase: str, checkpoint: str) -> dict
                 "EVAL_THINK_MODE", "SFT_RL_THINK_MODE", "HF_HUB_OFFLINE",
                 "EVAL_GPU", "EVAL_V2_SECOND_GPU", "EVAL_JUDGE_GPU",
                 "EVAL_PORT", "EVAL_V2_SECOND_PORT", "EVAL_JUDGE_PORT",
+                "EVAL_GPU_IDS", "EVAL_WORKERS_PER_GPU",
             )
         },
         "log": str(log_path),
@@ -1084,6 +1104,7 @@ def build_parser() -> argparse.ArgumentParser:
         subparser = subparsers.add_parser(action)
         subparser.add_argument("--task", required=True, choices=("T1", "T5"))
         subparser.add_argument("--role", choices=("final", "best"), default="final")
+        subparser.add_argument("--think-mode", choices=VALID_MODES)
         subparser.add_argument("--resume-smoke", action="store_true")
         subparser.add_argument("--hw-root", type=Path, required=True)
         subparser.add_argument("--dual-root", type=Path, required=True)

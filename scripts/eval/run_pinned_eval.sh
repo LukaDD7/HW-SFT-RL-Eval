@@ -2,6 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export HW_EVAL_ROOT="$REPO_ROOT"
 cd "$REPO_ROOT"
 
 usage() {
@@ -20,22 +21,28 @@ Usage:
     bash scripts/eval/run_pinned_eval.sh --protocol project15-extension
 
 Protocols:
-  b6-mixed   Midterm seven: v2 GQA/MMMU-Pro + v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse
+  b6-mixed   Default. Midterm seven: v2 GQA/MMMU-Pro + v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse
   project15  15-task Project15 v1/offline suite
   project15-complement  6 Project15 tasks not covered by the midterm B6
   project15-extension  5 selected tasks, excluding VQA-v2; results stay outside B6
 
 Prompt adapter:
   --think-mode auto|think|no-think
-  Default: EVAL_THINK_MODE, then SFT_RL_THINK_MODE, then auto (native prompts).
+  Default: EVAL_THINK_MODE, then SFT_RL_THINK_MODE, then think for B6/extension.
+  The historical project15 and project15-complement protocols default to auto.
   Think uses the Open-MOPD prompt. B6 and Project15 support think/no-think
   comparison arms; all modes share each protocol's output budgets.
   Use a different EVAL_RUN_NAME for each mode or changed generation budget.
+
+GPU allocation for b6-mixed and project15-extension:
+  EVAL_GPU_IDS=0,1,2,3,4,5,6,7  Explicit allocation, or use CUDA_VISIBLE_DEVICES.
+  A full node is detected automatically. EVAL_GPU_IDS= selects legacy GPU routing.
+  EVAL_WORKERS_PER_GPU=8        Concurrent generation requests per replica per client.
 EOF
 }
 
-protocol=""
-think_mode="${EVAL_THINK_MODE:-${SFT_RL_THINK_MODE:-auto}}"
+protocol="b6-mixed"
+think_mode="${EVAL_THINK_MODE:-${SFT_RL_THINK_MODE:-}}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,7 +68,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$protocol" ]] || { usage; exit 2; }
+case "$protocol" in
+  b6-mixed|project15|project15-complement|project15-extension) ;;
+  *) echo "Unknown protocol: $protocol" >&2; usage; exit 2 ;;
+esac
+if [[ -z "$think_mode" ]]; then
+  case "$protocol" in
+    b6-mixed|project15-extension) think_mode=think ;;
+    *) think_mode=auto ;;
+  esac
+fi
 case "$think_mode" in
   auto|think|no-think) ;;
   *) echo "Invalid --think-mode: $think_mode" >&2; exit 2 ;;
@@ -102,18 +118,23 @@ fi
 export DTOPD_EVAL_ROOT="${DTOPD_EVAL_ROOT:-${DTOPD_ROOT:-${REPO_ROOT}}/eval_runs/vision_opd_project_baseline}"
 case "$protocol" in
   b6-mixed)
-    export EVAL_RUN_NAME="${EVAL_RUN_NAME:-b6_midterm7_avg4}"
+    default_run_name="b6_midterm7_avg4"
     ;;
   project15)
-    export EVAL_RUN_NAME="${EVAL_RUN_NAME:-project15_avg4}"
+    default_run_name="project15_avg4"
     ;;
   project15-complement)
-    export EVAL_RUN_NAME="${EVAL_RUN_NAME:-project15_complement_avg4}"
+    default_run_name="project15_complement_avg4"
     ;;
   project15-extension)
-    export EVAL_RUN_NAME="${EVAL_RUN_NAME:-project15_extension_avg4}"
+    default_run_name="project15_extension_avg4"
     ;;
 esac
+mode_suffix=""
+if [[ "$think_mode" != "auto" ]]; then
+  mode_suffix="_${think_mode}"
+fi
+export EVAL_RUN_NAME="${EVAL_RUN_NAME:-${default_run_name}${mode_suffix}}"
 
 # Historical runs accidentally used literal closing braces in DTOPD_EVAL_ROOT.
 # Refuse that pattern so future runs cannot silently create another
@@ -124,6 +145,33 @@ if [[ "${DTOPD_EVAL_ROOT:-}" == *'}'* ]]; then
   echo "       ln -sfn <existing-output-root> /path/to/clean-output-root" >&2
   exit 2
 fi
+
+gpu_ids=""
+if [[ "$protocol" == "b6-mixed" || "$protocol" == "project15-extension" ]]; then
+  gpu_ids=$("${PY}" -m dual_track_opd.eval.gpu_resources)
+fi
+if [[ -n "$gpu_ids" ]]; then
+  IFS=, read -r -a devices <<< "$gpu_ids"
+  workers_per_gpu="${EVAL_WORKERS_PER_GPU:-8}"
+  if [[ ! "$workers_per_gpu" =~ ^[1-9][0-9]{0,2}$ ]]; then
+    echo "FATAL: EVAL_WORKERS_PER_GPU must be a positive integer below 1000" >&2
+    exit 2
+  fi
+fi
+
+use_v1_gpu_allocation() {
+  if [[ -z "$gpu_ids" ]]; then
+    return
+  fi
+  if [[ -n "$1" || ",$2," == *,mv_math,* ]]; then
+    export EVAL_GPU="${gpu_ids%,*}" EVAL_JUDGE_GPU="${devices[-1]}"
+    export EVAL_DATA_PARALLEL_SIZE="$((${#devices[@]} - 1))"
+    export SFT_RL_PARALLEL_GROUPS=1
+  else
+    export EVAL_GPU="$gpu_ids" EVAL_DATA_PARALLEL_SIZE="${#devices[@]}"
+  fi
+  export EVAL_CLIENT_WORKERS="$((EVAL_DATA_PARALLEL_SIZE * workers_per_gpu))"
+}
 
 score_remi_avg4() {
   local suffix=""
@@ -161,11 +209,17 @@ score_remi_avg4() {
 
 case "$protocol" in
   b6-mixed)
-    if [[ "${EVAL_V2_PARALLEL:-1}" == "1" ]]; then
-      V2_BENCHMARKS=gqa,mmmu_pro bash scripts/eval/run_target_benchmarks_v2_parallel.sh
+    export V2_BENCHMARKS=gqa,mmmu_pro
+    if [[ -n "$gpu_ids" ]]; then
+      EVAL_GPU="$gpu_ids" EVAL_DATA_PARALLEL_SIZE="${#devices[@]}" \
+      EVAL_CLIENT_WORKERS="$(("${#devices[@]}" * workers_per_gpu))" \
+        bash scripts/eval/run_target_benchmarks_v2.sh
+    elif [[ "${EVAL_V2_PARALLEL:-1}" == "1" ]]; then
+      bash scripts/eval/run_target_benchmarks_v2_parallel.sh
     else
-      V2_BENCHMARKS=gqa,mmmu_pro bash scripts/eval/run_target_benchmarks_v2.sh
+      bash scripts/eval/run_target_benchmarks_v2.sh
     fi
+    use_v1_gpu_allocation mmbench,mathverse remi,scienceqa,mindcube
     SFT_RL_BENCHMARKS=remi,scienceqa,mindcube \
     SFT_RL_JUDGE_BENCHMARKS=mmbench,mathverse \
     SFT_RL_EVAL_CONFIG=configs/eval/project_vision_opd.yaml \
@@ -186,14 +240,10 @@ case "$protocol" in
       bash scripts/eval/run_target_benchmarks.sh
     ;;
   project15-extension)
+    use_v1_gpu_allocation "${SFT_RL_JUDGE_BENCHMARKS-mathvista,mmvet}" "${SFT_RL_BENCHMARKS-mv_math,mmsi_bench,blink}"
     SFT_RL_BENCHMARKS="${SFT_RL_BENCHMARKS-mv_math,mmsi_bench,blink}" \
     SFT_RL_JUDGE_BENCHMARKS="${SFT_RL_JUDGE_BENCHMARKS-mathvista,mmvet}" \
     SFT_RL_EVAL_CONFIG=configs/eval/project15_extension.yaml \
       bash scripts/eval/run_target_benchmarks.sh
-    ;;
-  *)
-    echo "Unknown protocol: $protocol" >&2
-    usage
-    exit 2
     ;;
 esac

@@ -24,17 +24,19 @@ export PYTHONPATH="$HW_EVAL_ROOT/src"
 
 usage() {
   cat <<'EOF'
-Run five independent Project15 extension benchmarks alongside active full B6 work.
-MMSI-Bench/BLINK run on GPU5:8005; MV-MATH/MathVista/MMVet use student
-GPU6:8006 and local judge GPU7:8007. VQA-v2, DynaMath and ViewSpatial are excluded.
+Run five independent Project15 extension benchmarks, defaulting to Think.
+An eight-GPU allocation runs after audited full B6 on the same node.
+EVAL_GPU_IDS= selects the three legacy devices for overlap with active full B6.
+Select --think-mode auto to recover an original native-prompt run.
+VQA-v2, DynaMath and ViewSpatial are excluded.
 Results do not alter the original seven-task B6 manifest or score. MV-MATH is diagnostic.
 
   bash scripts/hpc/run_midterm_b15_extension.sh T1 --execute
   bash scripts/hpc/run_midterm_b15_extension.sh T1 --resume-smoke --execute
 
-Both workers start in parallel and independently require smoke audits before full.
+Each worker requires a smoke audit before full.
 --resume-smoke selects the unique failed original job bound to the active B6 source,
-reaudits and reuses its two successful smoke subprocesses, then creates a new job
+reaudits and reuses its successful smoke subprocesses, then creates a new job
 for full only. Use --resume-job-dir PATH to disambiguate. It never overwrites or
 resumes partial full outputs; existing full output is rejected.
 The command returns after starting a detached supervisor; this does not mean Eval finished.
@@ -55,6 +57,7 @@ fi
 [[ "$TASK" == "T1" || "$TASK" == "T5" ]] || { usage; exit 2; }
 shift
 EXECUTE=0
+THINK_MODE=""
 FOLLOWUP_JOB_DIR=""
 JOB_ID=""
 RESUME_SMOKE=0
@@ -62,6 +65,11 @@ RESUME_JOB_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --execute) EXECUTE=1; shift ;;
+    --think-mode)
+      [[ $# -ge 2 ]] || die "--think-mode needs auto, think or no-think"
+      THINK_MODE="$2"
+      shift 2
+      ;;
     --followup-job-dir)
       [[ $# -ge 2 ]] || die "--followup-job-dir needs a path"
       FOLLOWUP_JOB_DIR="$2"
@@ -89,6 +97,9 @@ ARGS=(
 )
 if [[ -n "$FOLLOWUP_JOB_DIR" ]]; then
   ARGS+=(--followup-job-dir "$FOLLOWUP_JOB_DIR")
+fi
+if [[ -n "$THINK_MODE" ]]; then
+  ARGS+=(--think-mode "$THINK_MODE")
 fi
 if [[ -n "$JOB_ID" ]]; then
   ARGS+=(--job-id "$JOB_ID")

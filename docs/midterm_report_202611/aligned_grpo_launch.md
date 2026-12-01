@@ -246,7 +246,7 @@ tokenizer/preprocessor 和所有索引权重的存在性，再按 `--role` 选�
 两个阶段都只调用 canonical：
 
 ```bash
-bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode auto
+bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed
 ```
 
 先执行七项 smoke：GQA、MMMU-Pro、ReMI、ScienceQA、MindCube、MMBench、MathVerse，四次独立
@@ -256,16 +256,20 @@ bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode auto
 必须是 exact full-denominator 且每轮 **2,600** 行。七个 summary metric 均存在且有限才算技术验收通过。
 不会混入 DynaMath、ViewSpatial 或旧六项协议。
 
-默认资源为 eval GPU0:8000、并行 v2 第二卡 GPU1:8001、本地 judge GPU2:8002；judge 使用已有
-Qwen3-VL-32B-Instruct 本地目录，`HF_HUB_OFFLINE=1`，不需要实例访问网络。输出统一位于 Git 外：
+正式 B6 默认使用 `think`。8 卡节点在 v2 用 8 张卡生成，在 v1 用 7 张生成卡和 1 张
+Qwen3-VL-32B-Instruct judge 卡，两组任务并发。GPU 由 `CUDA_VISIBLE_DEVICES` 或
+`EVAL_GPU_IDS` 指定，完整节点也可自动识别。历史 `auto` 续跑时传入 `--think-mode auto` 和
+空的 `EVAL_GPU_IDS=`，使用原有 GPU、端口与输出。实机对比命令见[评测协议](../pinned_eval_protocols_20260916.md#single-node-gpu-profiles)。
+
+输出统一位于 Git 外：
 
 ```text
 /inspire/hdd/global_user/mengweicheng-240108120092/lzy/eval_runs/midterm-matched-grpo-20261125/
 ├── followup_jobs/<job_id>/{pid.json,progress.json,driver.log,status.json}
 ├── followup_jobs/<job_id>/{training_validation.json,smoke.log,smoke_validation.json}
 ├── followup_jobs/<job_id>/{full.log,full_validation.json}
-├── midterm_t1_grpo_full_final_b6_avg4_smoke*       # smoke 原始输出
-└── midterm_t1_grpo_full_final_b6_avg4*             # full 原始输出
+├── midterm_t1_grpo_full_final_b6_avg4_think_smoke* # smoke 原始输出
+└── midterm_t1_grpo_full_final_b6_avg4_think*       # full 原始输出
 ```
 
 启动返回 JSON 中的 `status=running` 只表示 follow-up supervisor 已启动，**不代表 Eval 完成**。
@@ -294,7 +298,7 @@ B6 的四轮采样与各任务 token 预算也不变。canonical preflight 会�
 
 ### 空闲 GPU 并行 judged 组
 
-当一个 follow-up 已进入 full、且仍在运行 no-judge 任务时，可在同一个 GPU 实例另开终端执行：
+使用历史 GPU 调度时，若 follow-up 已进入 full 并仍在运行 no-judge 任务，可在同一个实例另开终端执行：
 
 ```bash
 bash scripts/hpc/run_midterm_b6_judged_sidecar.sh T1 --execute
@@ -315,17 +319,16 @@ truncation/样本审核为准。
 
 ### 五项 Project15 独立扩展（不占原 B6 名次或总分）
 
-原七项 B6 full 仍在运行时，可在同一台 8 卡 GPU 实例执行下面的一条命令。路径、离线环境、
-数据、模型、judge、GPU 和端口均已集中写入脚本，不需要手动 export，也不要加 `nohup`、`&`：
+使用全部 8 张 GPU 的 B6 完成后，在同一节点运行以下命令，扩展评测会复用其 checkpoint 并使用节点分配的 GPU。
+默认 `think`，先通过五项 smoke，再开始 full：
 
 ```bash
 bash scripts/hpc/run_midterm_b15_extension.sh T1 --execute
 ```
 
-去掉 `--execute` 只打印绑定关系和计划，不启动任务。入口要求唯一匹配、仍在 `RUNNING_FULL`
-且 training/smoke 验证通过的 B6 follow-up；它一次绑定同一 final/best checkpoint，不会另选模型。
-启动时会同时排除主 follow-up 的 GPU0/1/2、端口 8000/8001/8002，以及活动 judged sidecar 的
-GPU3/4、端口 8003/8004。默认扩展资源如下：
+去掉 `--execute` 只打印计划。完整 8 卡分配使用 7 张生成卡和 1 张 judge 卡，复用已通过 full 审计的
+B6 follow-up。可通过 `--followup-job-dir PATH` 指定已完成的 final/best 运行。
+使用 `EVAL_GPU_IDS=` 时，通过三张空余卡与历史 B6 并行：
 
 - worker `mmsi_blink`：学生 GPU5:8005，不启动 judge，顺序执行 MMSI-Bench、BLINK。
 - worker `math_judged`：学生 GPU6:8006，本地 Qwen3-VL-32B judge GPU7:8007；先执行 MV-MATH
@@ -337,7 +340,7 @@ GPU3/4、端口 8003/8004。默认扩展资源如下：
 DynaMath/ViewSpatial。MMSI-Bench、MathVista、MMVet 分别使用已有的本地 Parquet 离线任务。
 BLINK 使用新 `blink_offline` 组，保持 pinned lmms-eval 的 14 个子任务及原 prompt/process/scorer，
 通过 `weight_by_size: false` 显式做子任务等权平均；它不是旧 flattened `blink_offline.yaml` 的
-1,901 条样本加权准确率。四轮均为 seeds 42–45、temperature 1.0、auto prompt，max-new-tokens
+1,901 条样本加权准确率。默认四轮均为 seeds 42–45、temperature 1.0、Think，max-new-tokens
 分别为 MMSI-Bench/BLINK/MMVet 2048、MathVista/MV-MATH 4096。
 
 MV-MATH 仍是 **internal diagnostic**，不计入 community benchmark 宏平均。技术验收逐轮核对
@@ -359,7 +362,7 @@ Server 日志位于各 worker 的 `server_logs/`。已有 job/output 会拒绝�
 不要删除输出后反复启动。若原 job 已终止、两个 smoke 子进程均为 0 且 full 从未开始，可运行：
 
 ```bash
-bash /inspire/hdd/global_user/mengweicheng-240108120092/lzy/projects/HW-SFT-RL-Eval/scripts/hpc/run_midterm_b15_extension.sh T1 --resume-smoke --execute
+EVAL_GPU_IDS= bash scripts/hpc/run_midterm_b15_extension.sh T1 --think-mode auto --resume-smoke --execute
 ```
 
 该入口自动选择绑定当前 B6 source 的唯一原始失败 job；有歧义时用 `--resume-job-dir PATH` 显式指定。
@@ -367,5 +370,5 @@ bash /inspire/hdd/global_user/mengweicheng-240108120092/lzy/projects/HW-SFT-RL-E
 smoke，然后创建新 job 和 `reused=true` 的 smoke validation，仅执行 full，不重新运行 smoke。旧 status/log
 保持不变。任何 full 输出或原 full 执行证据存在都会拒绝恢复；full 仍禁止覆盖或续跑。去掉 `--execute`
 可做不启动进程的检查。命令返回 `status=running` 只说明后台 supervisor 已启动，不是 Eval 完成。
-技术终点要求 `status.json.returncode=0` 且两个 worker 的 `full_validation.json` 均为 PASS。正式报告仍须另做
+技术终点要求 `status.json.returncode=0` 且每个 worker 的 `full_validation.json` 均为 PASS。正式报告仍须另做
 原始样本完整性、错误样本、judge 有效性和 truncation 审查，并在表中把“原 B6 七项”和“这五项独立扩展”分开呈现。

@@ -20,6 +20,7 @@ VALID_MODES = ("auto", "think", "no-think")
 # Prompt modes no longer own generation budgets. Bump the protocol so old
 # runs with a think-only cap cannot be silently resumed.
 THINKING_PROTOCOL_VERSION = "open-mopd-b6-prompt-v4"
+THINK_ANSWER_SCORING_VERSION = "project15-tag-first-v1"
 THINKING_SYSTEM_PROMPT = (
     "Explain your reasoning inside <think>...</think>, then give the final answer inside <answer>...</answer>. "
     "Any request in the question for a short or direct response applies to the final answer only. "
@@ -61,6 +62,8 @@ TASK_ALIASES = {
     "mv_math": "mv_math", "mv-math": "mv_math",
     "mathverse": "mathverse", "mathverse_testmini": "mathverse", "mathverse_testmini_offline": "mathverse",
     "mathvista": "mathvista", "mathvista_testmini": "mathvista",
+    "mathvista_testmini_cot": "mathvista", "mathvista_testmini_format": "mathvista",
+    "mathvista_testmini_solution": "mathvista",
     "mathvista_testmini_offline": "mathvista",
     "mathvista_testmini_cot_offline": "mathvista",
     "mathvista_testmini_solution_offline": "mathvista",
@@ -87,6 +90,12 @@ def mode_from_environment(env=None) -> str:
     return normalize_mode((os.environ if env is None else env).get(THINK_MODE_ENV))
 
 
+def formal_think_mode(environment, explicit: str | None = None) -> str:
+    return normalize_mode(
+        explicit or environment.get("EVAL_THINK_MODE") or environment.get(THINK_MODE_ENV) or "think"
+    )
+
+
 def apply_environment(env: MutableMapping[str, str], mode: str | None = None):
     """Explicit adapter modes own their prompt; disable legacy injection paths."""
     resolved = normalize_mode(mode) if mode is not None else mode_from_environment(env)
@@ -98,8 +107,11 @@ def apply_environment(env: MutableMapping[str, str], mode: str | None = None):
 
 
 def benchmark_for_task(task_name: str) -> str:
+    name = task_name.lower().removesuffix("_offline")
+    if name.startswith("blink_"):
+        return "blink"
     try:
-        return TASK_ALIASES[task_name.lower()]
+        return TASK_ALIASES[name]
     except KeyError as exc:
         raise ValueError(f"Think adapter supports B6 and Project15 tasks only, got {task_name!r}") from exc
 
@@ -202,6 +214,8 @@ def protocol_record(mode: str | None = None) -> dict[str, Any]:
         "generation_budget_policy": "benchmark_config",
         "suffix_policy": "known B6 formatting footers only; other Project15 prompts unchanged" if resolved != "auto" else "native",
     }
+    if resolved == "think":
+        record["lmms_answer_scoring"] = THINK_ANSWER_SCORING_VERSION
     record["sha256"] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
     return record
 

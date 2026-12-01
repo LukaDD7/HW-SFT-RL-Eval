@@ -1,10 +1,8 @@
 """Run the pinned lmms OpenAI chat backend through the repository B6 adapter.
 
-Intercept only the document-to-messages boundary, before the existing backend
-serializes images and sends the API request. Preserve each request's configured
-budget at the SDK boundary after the pinned backend's 4096-token clamp, in all
-prompt modes including native auto. Scoring stays in
-lmms-eval; no edits to the external checkout are needed.
+Adapt messages before the OpenAI backend sends requests and preserve configured
+token budgets at the SDK boundary. Adapt native Think tasks at the scoring
+boundary so lmms-eval still logs the original responses.
 """
 from __future__ import annotations
 
@@ -14,10 +12,52 @@ import os
 from functools import wraps
 from pathlib import Path
 
+from .answer_extraction import (
+    extract_answer_tag, gqa_v2_process_results, mmmu_pro_v2_process_results,
+    strip_stale_answer_tags, viewspatial_v2_process_results,
+)
 from .thinking_adapter import (
     apply_environment, apply_openai_messages,
     mode_from_environment, protocol_record,
 )
+
+_V2_RESULT_SCORERS = {
+    "gqa": gqa_v2_process_results,
+    "mmmu_pro_standard": mmmu_pro_v2_process_results,
+    "viewspatial": viewspatial_v2_process_results,
+}
+_NATIVE_TAG_FIRST_TASKS = {"blink", "scienceqa_img", "mindcube_full", "mmsi_bench"}
+
+
+def _last_answer_or_original(response: str) -> str:
+    answer = extract_answer_tag(response)
+    return response if answer is None else answer
+
+
+def _map_responses(responses, extract):
+    # lmms-eval filters can supply either strings or lists of generations.
+    return [_map_responses(response, extract) if isinstance(response, list) else extract(response)
+            for response in responses]
+
+
+def install_think_scoring(task_class):
+    """Apply the audited extraction rules before scoring native Think tasks."""
+    native_process_results = task_class.process_results
+
+    @wraps(native_process_results)
+    def process_results(self, doc, results, full_docs=None):
+        name = self.config.task.lower().removesuffix("_offline")
+        if self.OUTPUT_TYPE == "generate_until" and results:
+            if scorer := _V2_RESULT_SCORERS.get(name):
+                predictions = results[0] if isinstance(results[0], list) else results
+                return scorer(doc, [response.strip() for response in predictions])
+            if name == "dynamath_reasoning":
+                results = _map_responses(results, strip_stale_answer_tags)
+            elif name in _NATIVE_TAG_FIRST_TASKS or name.startswith("blink_"):
+                results = _map_responses(results, _last_answer_or_original)
+        return native_process_results(self, doc, results, full_docs=full_docs)
+
+    task_class.process_results = process_results
 
 
 def adapt_requests(requests, mode):
@@ -108,6 +148,10 @@ def install_adapter():
 
 def main():
     install_adapter()
+    if mode_from_environment() == "think":
+        from lmms_eval.api.task import ConfigurableTask
+
+        install_think_scoring(ConfigurableTask)
     from lmms_eval.__main__ import cli_evaluate
     cli_evaluate()
 

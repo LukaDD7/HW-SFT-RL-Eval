@@ -149,3 +149,22 @@ EVAL_CKPT=/path/to/hf_model EVAL_RUN_NAME=my_ckpt \
   --benchmarks gqa,dynamath,viewspatial,mmmu_pro` 打印的每条命令均带
   `--include_path eval_tasks/opd_v2`、`max_new_tokens=4096`、`temperature=0`、
   v2 任务名。
+
+## Project15 Think answer scoring
+
+The canonical runner applies `project15-tag-first-v1` for native lmms-eval
+tasks in `--think-mode think`. GQA, ViewSpatial, and MMMU-Pro reuse the v2
+scorers with native task prompts and aggregation. ScienceQA, BLINK, MindCube,
+and MMSI-Bench pass the last complete answer block to their native scorers.
+DynaMath strips earlier complete answer blocks before native verification.
+
+When there is no complete answer tag, each task uses its existing fallback.
+MMMU-Pro returns an empty prediction when it cannot find a deterministic
+candidate and when a complete tag contains an invalid letter. Empty complete
+tags stay empty. The adapter runs at scoring time and preserves raw sample logs.
+
+For cross-checkpoint comparisons, score both arms with the same extraction
+policy. Earlier native Think scores can differ even for identical responses.
+Use a new run name for the new policy. The Think manifest records
+`lmms_answer_scoring` so resume can detect the change. Auto, explicit no-think,
+and the existing B6 v2 scoring paths keep their respective policies.

@@ -49,10 +49,12 @@ For the 2026-11 midterm, B6-mixed contains exactly seven benchmarks:
 - v1 judged: MMBench, MathVerse
 - Four independent sampled generations per benchmark at temperature 1.0, seeds
   42–45; primary values are avg@4, not pass@1 or pass@4.
-- The v2 stage uses two eval GPUs by default: GQA on one server and MMMU-Pro on
-  another. Set `EVAL_V2_PARALLEL=0` for the single-server path.
-- The new default run name is `b6_midterm7_avg4`. Use a unique run name per
-  checkpoint and prompt mode; never resume an old six-task B6 directory.
+- The formal default is `think` with run name `b6_midterm7_avg4_think`. Use a
+  unique run name per checkpoint and mode. The manifest checks both before
+  resuming. Select `--think-mode auto` for native-prompt runs.
+- On an eight-GPU node v2 runs one vLLM replica per allocated GPU. The v1 stage
+  uses seven generation replicas and one judge GPU. Its rule-based and judged
+  clients generate concurrently through the same vLLM endpoint.
 
 | Benchmark | Task / scorer | Max new tokens |
 | --- | --- | ---: |
@@ -68,6 +70,30 @@ ReMI strict exact is averaged over four replay files and written to
 `remi_avg4.json`. Record all four sample counts and truncation counts/rates.
 MMBench and MathVerse require the judge model/version and judged raw outputs to
 be recorded. All prompt modes share the budgets above.
+
+### Single-node GPU profiles
+
+B6 and the Project15 extension use the scheduler's `CUDA_VISIBLE_DEVICES`. On
+an unmasked full node they discover the allocation through `nvidia-smi`. Set
+`EVAL_GPU_IDS` to select an ordered subset of the allocated devices. The final
+device handles judging in the v1 stage. `EVAL_WORKERS_PER_GPU` controls requests
+per generation replica per client and defaults to 8. For an old two-shard
+resume use `EVAL_GPU_IDS=` with the original GPU/port settings, run name and mode.
+
+On an idle allocated eight-GPU node, configure the usual offline environment,
+judge, and dataset paths and run:
+
+```bash
+PYTHONPATH="$PWD/src" "$HW_EVAL_ENV/bin/python" -m dual_track_opd.eval.gpu_comparison \
+  --checkpoint "$EVAL_CKPT" --output /path/outside/git/b6_gpu_comparison --limit 128
+```
+
+The comparison runs seven-task smoke on both profiles, then times matched
+limited runs with the same Think checkpoint, sample IDs, budgets and seeds.
+`comparison.json` includes wall time, samples/s, output tokens/s, per-GPU
+utilization and peak sampled memory, per-replica vLLM generation counters,
+and per-repeat sample and truncation counts. Use the timed runs as throughput
+diagnostics. Formal B6 uses full denominators and the complete four-repeat audit.
 
 Historical pinned result summary (legacy six-task protocol only):
 
