@@ -2,12 +2,11 @@
 
 Snapshot: 2026-12-01 UTC.
 
-This record combines an **interim five-of-seven B6 result set** with the
+This record combines an **interim six-of-seven B6 result set** with the
 **five-task B15 extension result set**. It is not the final B6 acceptance
-report. GQA, MMMU-Pro, ScienceQA, MMBench, and MathVerse have complete avg@4
-metrics. ReMI generation is complete but its official exact aggregate is still
-pending; MindCube has not completed four repeats. All five B15 metrics are
-present and its controller result is PASS, subject to the report-validity
+report. GQA, MMMU-Pro, ScienceQA, MMBench, MathVerse, and ReMI have complete
+avg@4 metrics; MindCube has not completed four repeats. All five B15 metrics
+are present and its controller result is PASS, subject to the report-validity
 boundary below. No cross-suite macro score or method-superiority claim is made
 here.
 
@@ -37,8 +36,8 @@ here.
 
 All values below are displayed on a 0–100 scale. MMBench is native on that
 scale; the other metrics are multiplied by 100 only for display. Each avg@4
-value was recomputed from the four per-repeat result JSON files and matches the
-corresponding `summary.json`.
+value was recomputed from the four repeat outputs and matches its corresponding
+`summary.json` or official ReMI aggregate.
 
 | Benchmark | Seed 42 | Seed 43 | Seed 44 | Seed 45 | avg@4 | Effective samples/repeat |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -47,6 +46,13 @@ corresponding `summary.json`.
 | ScienceQA | 93.8523 | 94.1001 | 93.9514 | 93.9514 | **93.9638** | 2,017 / 2,017 |
 | MMBench | 83.2474 | 83.4192 | 83.2474 | 83.3333 | **83.3119** | 4,329 / 4,329 |
 | MathVerse | 54.6193 | 54.3909 | 53.7563 | 53.8071 | **54.1434** | 3,940 / 3,940 |
+| ReMI (exact) | 27.8846 | 28.6154 | 28.1154 | 28.5385 | **28.2885** | 2,600 / 2,600 |
+
+ReMI uses official task-aware exact matching with the full 2,600-row denominator
+and is an internal diagnostic excluded from category macro scores. Correct
+counts are 725/744/731/742. Each repeat has 2,492 extractable answers
+(95.8462%) and zero generation errors; unextractable rows remain in the
+denominator.
 
 All four runs for each completed benchmark returned zero. Original and
 effective sample counts are equal in every row above. The judged sidecar audit
@@ -88,7 +94,7 @@ repeats.
 | ScienceQA | 1,024 | 0 / 0 / 0 / 0 | 0 / 8,068 | 0% |
 | MMBench | 8,192 | 0 / 0 / 0 / 0 | 0 / 17,316 | 0% |
 | MathVerse | 4,096 | 10 / 7 / 10 / 8 | 35 / 15,760 | 0.222% |
-| ReMI, generation only | 16,384 | 0 / 1 / 0 / 0 | 1 / 10,400 | 0.0096% |
+| ReMI | 16,384 | 0 / 1 / 0 / 0 | 1 / 10,400 | 0.0096% |
 
 The low at-cap rates do not replace the required final sample-level and judge-
 validity review. No completed metric above is marked format-limited on the
@@ -164,11 +170,6 @@ separate formal-report gates.
 
 ## Pending results and acceptance boundary
 
-- **ReMI:** all four replay files contain exactly 2,600 valid JSON rows, with
-  zero generation errors and complete label-sidecar coverage. The formal
-  `remi_reeval.py --mode exact --aggregate-mean` result is not yet present;
-  `summary.json` correctly remains `official_evaluator_pending`. Do not substitute
-  the old `normalized_exact_diagnostic`.
 - **MindCube:** repeats 0 and 1 have complete result JSON files. Repeat 2
   started on 2026-11-30 but did not produce a result; `full.log` last changed
   at 19:05:48 UTC. No partial repeat is reported as an avg@4 result.
@@ -205,8 +206,26 @@ bash scripts/hpc/run_midterm_b15_extension.sh T1 --resume-smoke --execute
 Its exact per-repeat generation/scoring commands, execution commits, and
 environment are recorded in the external B15 `job.json` and `run_manifest.json`
 files. MV-MATH strict scoring uses
-`dual_track_opd.eval.score_mv_math` with `--mode strict`; ReMI remains subject
-to the exact command above before any score is reported.
+`dual_track_opd.eval.score_mv_math` with `--mode strict`.
+
+ReMI official exact scoring used all four replay files and the pinned label
+sidecar (`RUN_DIR` is the full no-judge run directory):
+
+```bash
+python scripts/sft_rl/remi_reeval.py \
+  --mode exact \
+  --jsonl "$RUN_DIR/replay/remi.repeat_0.jsonl" \
+  --jsonl "$RUN_DIR/replay/remi.repeat_1.jsonl" \
+  --jsonl "$RUN_DIR/replay/remi.repeat_2.jsonl" \
+  --jsonl "$RUN_DIR/replay/remi.repeat_3.jsonl" \
+  --label-jsonl assets/remi_replay/raw_responses/qwen3vl8b_ReMI_test_len65536_maxtok1024_raw.jsonl \
+  --aggregate-mean \
+  --out "$RUN_DIR/remi_avg4.json"
+```
+
+The summary was refreshed through `dual_track_opd.eval.project_summary` with
+this repository's `src` on `PYTHONPATH`. The old `normalized_exact_diagnostic`
+was not used.
 
 The truncation audit used the existing read-only utility once per benchmark:
 
