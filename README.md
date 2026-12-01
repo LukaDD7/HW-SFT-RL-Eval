@@ -102,11 +102,12 @@ The total server context remains 65536 tokens, including image/prompt tokens.
 
 With the environment and asset paths configured as described in
 [environment/KEY_VERSIONS.md](environment/KEY_VERSIONS.md), select a mode through
-the canonical entrypoint:
+the canonical entrypoint. New midterm B6 and Project15 extension runs default
+to `think`:
 
 ```bash
 EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_model_think_avg4 \
-  bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode think
+  bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed
 ```
 
 `EVAL_THINK_MODE` (or `SFT_RL_THINK_MODE`) provides the same selection when no
@@ -126,7 +127,8 @@ DynaMath additionally requests `Put the final mathematical result in \boxed{}
 inside the answer section.` Known direct-answer task footers are adjusted to
 apply to the final answer only. Each explicit mode generates a separate server
 chat template, verifies its rendered prompt before evaluation, and records the
-prompt protocol for safe resume. Project15 retains native prompts (`auto`).
+prompt protocol for safe resume. Use `--think-mode auto` to reproduce a
+historical native-prompt run.
 
 Detailed protocol rules are in [docs/remi_mv_math_protocol_20260913.md](docs/remi_mv_math_protocol_20260913.md)
 and [docs/eval_protocol_v2_20260904.md](docs/eval_protocol_v2_20260904.md).

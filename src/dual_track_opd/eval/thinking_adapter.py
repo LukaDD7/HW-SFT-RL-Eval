@@ -87,6 +87,12 @@ def mode_from_environment(env=None) -> str:
     return normalize_mode((os.environ if env is None else env).get(THINK_MODE_ENV))
 
 
+def formal_think_mode(environment, explicit: str | None = None) -> str:
+    return normalize_mode(
+        explicit or environment.get("EVAL_THINK_MODE") or environment.get(THINK_MODE_ENV) or "think"
+    )
+
+
 def apply_environment(env: MutableMapping[str, str], mode: str | None = None):
     """Explicit adapter modes own their prompt; disable legacy injection paths."""
     resolved = normalize_mode(mode) if mode is not None else mode_from_environment(env)

@@ -27,10 +27,10 @@ EXPECTED_B6 = {
 def test_canonical_b6_selects_exactly_the_midterm_seven() -> None:
     source = (ROOT / "scripts/eval/run_pinned_eval.sh").read_text(encoding="utf-8")
     b6_block = source.rsplit("  b6-mixed)", 1)[1].split("  project15)", 1)[0]
-    assert b6_block.count("V2_BENCHMARKS=gqa,mmmu_pro") == 2
+    assert 'export V2_BENCHMARKS=gqa,mmmu_pro' in b6_block
     assert "SFT_RL_BENCHMARKS=remi,scienceqa,mindcube" in b6_block
     assert "SFT_RL_JUDGE_BENCHMARKS=mmbench,mathverse" in b6_block
-    assert "EVAL_RUN_NAME:-b6_midterm7_avg4" in source
+    assert 'default_run_name="b6_midterm7_avg4"' in source
 
     parallel = (ROOT / "scripts/eval/run_target_benchmarks_v2_parallel.sh").read_text(
         encoding="utf-8"
@@ -196,6 +196,13 @@ record = {
             "SFT_RL_BENCHMARKS",
             "SFT_RL_JUDGE_BENCHMARKS",
             "DTOPD_EVAL_ROOT",
+            "EVAL_THINK_MODE",
+            "SFT_RL_THINK_MODE",
+            "EVAL_GPU",
+            "EVAL_JUDGE_GPU",
+            "EVAL_DATA_PARALLEL_SIZE",
+            "EVAL_CLIENT_WORKERS",
+            "SFT_RL_PARALLEL_GROUPS",
         )
     },
 }
@@ -205,6 +212,9 @@ try:
     os.write(fd, encoded)
 finally:
     os.close(fd)
+
+if role == "python" and args[:2] == ["-m", "dual_track_opd.eval.gpu_resources"]:
+    os.execv(sys.executable, [sys.executable, *args])
 
 if (
     role == "bash"
@@ -239,6 +249,8 @@ def trace_runtime(tmp_path: Path) -> tuple[dict[str, str], Path]:
         path.chmod(0o755)
     trace = tmp_path / "trace.jsonl"
     env = os.environ.copy()
+    for key in ("EVAL_THINK_MODE", "SFT_RL_THINK_MODE", "CUDA_VISIBLE_DEVICES", "EVAL_GPU_IDS"):
+        env.pop(key, None)
     env.update(
         {
             "HW_EVAL_ENV": str(environment),
@@ -275,7 +287,8 @@ def test_canonical_b6_executes_seven_task_routing(tmp_path: Path) -> None:
     assert bash_calls[0]["env"]["V2_BENCHMARKS"] == "gqa,mmmu_pro"
     assert bash_calls[1]["env"]["SFT_RL_BENCHMARKS"] == "remi,scienceqa,mindcube"
     assert bash_calls[1]["env"]["SFT_RL_JUDGE_BENCHMARKS"] == "mmbench,mathverse"
-    assert all(record["env"]["EVAL_RUN_NAME"] == "b6_midterm7_avg4" for record in bash_calls)
+    assert all(record["env"]["EVAL_RUN_NAME"] == "b6_midterm7_avg4_think" for record in bash_calls)
+    assert all(record["env"]["EVAL_THINK_MODE"] == record["env"]["SFT_RL_THINK_MODE"] == "think" for record in bash_calls)
 
     remi = next(
         record
@@ -285,6 +298,21 @@ def test_canonical_b6_executes_seven_task_routing(tmp_path: Path) -> None:
     assert remi["args"].count("--jsonl") == 4
     assert "--aggregate-mean" in remi["args"]
     assert remi["args"][remi["args"].index("--mode") + 1] == "exact"
+
+
+def test_canonical_b6_uses_entire_allocation_for_data_parallel_inference(tmp_path: Path) -> None:
+    env, trace = trace_runtime(tmp_path)
+    env["CUDA_VISIBLE_DEVICES"] = "2,3,4,5,6,7,8,9"
+    run_checked(
+        ["/bin/bash", str(ROOT / "scripts/eval/run_pinned_eval.sh"), "--protocol", "b6-mixed"],
+        env=env,
+    )
+    v2, v1 = [record["env"] for record in read_trace(trace) if record["role"] == "bash"]
+    assert v2["EVAL_GPU"] == "2,3,4,5,6,7,8,9" and v2["EVAL_DATA_PARALLEL_SIZE"] == "8"
+    assert v2["EVAL_CLIENT_WORKERS"] == "64"
+    assert v1["EVAL_GPU"] == "2,3,4,5,6,7,8" and v1["EVAL_JUDGE_GPU"] == "9"
+    assert v1["EVAL_DATA_PARALLEL_SIZE"] == "7" and v1["EVAL_CLIENT_WORKERS"] == "56"
+    assert v1["SFT_RL_PARALLEL_GROUPS"] == "1" and v1["SFT_RL_THINK_MODE"] == "think"
 
 
 def test_parallel_b6_passes_the_two_task_subset_to_merge(tmp_path: Path) -> None:

@@ -45,7 +45,7 @@ import time
 
 phase = "smoke" if os.environ.get("EVAL_SMOKE") == "1" else "full"
 run_name = os.environ["EVAL_RUN_NAME"]
-worker = "mmsi_blink" if "mmsi_blink" in run_name else "math_judged"
+worker = "all" if os.environ.get("EVAL_GPU_IDS") else "mmsi_blink" if "mmsi_blink" in run_name else "math_judged"
 record = {
     "args": sys.argv[1:], "phase": phase, "worker": worker,
     "env": {key: os.environ.get(key) for key in (
@@ -53,11 +53,13 @@ record = {
         "EVAL_LIMIT", "SFT_RL_LIMIT", "EVAL_GPU", "EVAL_PORT", "EVAL_JUDGE_GPU",
         "EVAL_JUDGE_PORT", "SFT_RL_BENCHMARKS", "SFT_RL_JUDGE_BENCHMARKS",
         "SFT_RL_EVAL_CONFIG", "HF_HUB_OFFLINE", "HW_EVAL_JUDGED_SIDECAR_WORKER",
+        "EVAL_GPU_IDS", "EVAL_THINK_MODE",
     )},
 }
 with Path(os.environ["FAKE_RUNNER_TRACE"]).open("a", encoding="utf-8") as stream:
     stream.write(json.dumps(record) + "\n")
-assert record["args"] == ["--protocol", "project15-extension", "--think-mode", "auto"]
+assert record["args"] == ["--protocol", "project15-extension", "--think-mode", os.environ["EVAL_THINK_MODE"]]
+assert os.environ["EVAL_THINK_MODE"] == os.environ["SFT_RL_THINK_MODE"]
 assert "vqa" not in (os.environ.get("SFT_RL_BENCHMARKS", "") + os.environ.get("SFT_RL_JUDGE_BENCHMARKS", ""))
 if phase == "full":
     assert os.environ.get("EVAL_SMOKE") is None and os.environ.get("SFT_RL_SMOKE") is None
@@ -91,9 +93,9 @@ specs = {
     "mmvet": (("mmvet_offline",), "gpt_eval_score", 2048, "lmms", "MMVet"),
     "mv_math": ((), None, 4096, "replay", "MV-MATH"),
 }
-groups = (
-    (("mmsi_bench", "blink"),) if worker == "mmsi_blink" else (("mv_math",), ("mathvista", "mmvet"))
-)
+groups = tuple(tuple(selection.split(",")) for selection in (
+    os.environ["SFT_RL_BENCHMARKS"], os.environ["SFT_RL_JUDGE_BENCHMARKS"],
+) if selection)
 full_counts = {
     "mmsi_bench": [1000],
     "blink": [117, 120, 132, 130, 150, 150, 133, 122, 124, 134, 139, 143, 172, 135],
@@ -182,7 +184,7 @@ for group_index, benchmark_ids in enumerate(groups):
             }), encoding="utf-8")
     (run_dir / "run_manifest.json").write_text(json.dumps({
         "run_name": run_dir.name, "checkpoint_path": os.environ["EVAL_CKPT"],
-        "requested_benchmarks": list(benchmark_ids), "thinking_protocol": {"mode": "auto"},
+        "requested_benchmarks": list(benchmark_ids), "thinking_protocol": {"mode": os.environ["EVAL_THINK_MODE"]},
         "generation_budgets": budgets, "repeat_count": 4, "sampling_temperature": 1.0,
         "protocol": "avg@4", "judge_policy": "defer" if group_index == 0 else "score",
         "returncode": 0, "runs": records,
@@ -317,7 +319,8 @@ def test_canonical_extension_defaults_and_worker_overrides(tmp_path: Path) -> No
         ("mv_math", "mathvista,mmvet"),
     ]
     assert all("vqa" not in call["env"]["SFT_RL_BENCHMARKS"] for call in calls)
-    assert calls[0]["env"]["EVAL_RUN_NAME"] == "project15_extension_avg4"
+    assert calls[0]["env"]["EVAL_RUN_NAME"] == "project15_extension_avg4_think"
+    assert all(call["env"]["EVAL_THINK_MODE"] == "think" for call in calls)
 
 
 def wait_for_terminal(job_dir: Path) -> dict:
@@ -383,6 +386,33 @@ def test_real_bash_launches_two_parallel_audited_workers(
         launch_job(job)
 
 
+def test_eight_gpu_extension_reuses_completed_b6_allocation(extension_assets) -> None:
+    assets, source, checkpoint = extension_assets
+    devices = "0,1,2,3,4,5,6,7"
+    with pytest.raises(ValueError, match="unused devices"):
+        extension_job(assets, source, EVAL_GPU_IDS=devices)
+    source_dir = Path(source["job_dir"])
+    write_json(source_dir / "progress.json", {"kind": source["kind"], "phase": "COMPLETED"})
+    write_json(source_dir / "status.json", {
+        "kind": "midterm_b6_eval_followup_status", "status": "exited", "returncode": 0,
+    })
+    write_json(source_dir / "full_validation.json", {
+        "kind": "midterm_b6_result_audit", "phase": "full", "status": "PASS",
+    })
+    write_json(assets.eval_root / "judged_sidecar_jobs/active-judged/status.json", {"returncode": 0})
+    job = extension_job(assets, source, EVAL_GPU_IDS=devices)
+    assert job["checkpoint"] == checkpoint and job["think_mode"] == "think"
+    assert set(job["workers"]) == {"all"}
+    assert job["workers"]["all"]["resources"]["EVAL_GPU_IDS"] == devices
+    launch = launch_job(job)
+    status = wait_for_terminal(Path(launch["job_dir"]))
+    assert status["returncode"] == 0, status
+    assert set(status["result"]["metrics"]) == set(EXTENSION_BENCHMARKS)
+    assert [(row["phase"], row["env"]["EVAL_GPU_IDS"]) for row in assets.traces()] == [
+        ("smoke", devices), ("full", devices),
+    ]
+
+
 def make_failed_smoke_job(
     assets: FollowupAssets, source: dict, monkeypatch: pytest.MonkeyPatch, job_id: str,
 ) -> dict:
@@ -433,6 +463,7 @@ def test_real_bash_resume_reuses_only_audited_smoke(
     evidence_before = {path: path.read_bytes() for path in evidence_paths}
 
     env = shell_environment(assets)
+    env["EVAL_THINK_MODE"] = original["think_mode"]
     plan_result = subprocess.run(
         ["bash", str(SCRIPT), "T1", "--resume-smoke", "--job-id", "resume-plan"],
         cwd=ROOT, env=env, text=True, capture_output=True, check=False, timeout=30,

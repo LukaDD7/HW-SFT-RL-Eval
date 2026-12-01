@@ -130,6 +130,9 @@ def merge_shards(
                 "merged benchmark set mismatch: "
                 f"expected={list(ordered_benchmarks)}, prior={existing_ids}. Use a new run name."
             )
+        for key in ("checkpoint_path", "thinking_protocol"):
+            if existing_manifest.get(key) != manifests[0].get(key):
+                raise ValueError(f"merged {key} mismatch; use a new run name")
 
     benchmark_to_shard = {
         benchmark_id: shard_runs[index]

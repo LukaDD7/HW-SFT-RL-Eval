@@ -101,9 +101,14 @@ fi
 
 cleanup() {
   echo "[v2-bench] stopping server..."
-  [[ -n "${EVAL_PID:-}" ]] && kill "${EVAL_PID}" 2>/dev/null || true
+  if [[ -n "${EVAL_PID:-}" ]]; then
+    kill "${EVAL_PID}" 2>/dev/null || true
+    wait "${EVAL_PID}" 2>/dev/null || true
+  fi
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "== v2 benchmarks: model=${EVAL_CKPT} =="
 echo "== eval: GPU${EVAL_GPU}:${EVAL_PORT} (no judge server) =="
@@ -114,6 +119,7 @@ CUDA_VISIBLE_DEVICES="${EVAL_GPU}" \
   --host 127.0.0.1 --port "${EVAL_PORT}" \
   --served-model-name "${EVAL_SERVED_MODEL}" \
   --tensor-parallel-size 1 \
+  --data-parallel-size "${EVAL_DATA_PARALLEL_SIZE:-1}" \
   --gpu-memory-utilization 0.85 \
   --max-model-len "${MAX_LEN}" \
   --trust-remote-code \
@@ -122,7 +128,7 @@ EVAL_PID=$!
 
 echo "[v2-bench] waiting for eval server..."
 for i in $(seq 1 180); do
-  ev_ok=$(curl -s --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 && echo 1 || echo 0)
+  ev_ok=$(curl -fs --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 && echo 1 || echo 0)
   if [[ "${ev_ok}" == "1" ]]; then
     echo "[v2-bench] eval server ready after ~$((i * 5))s"
     break
@@ -132,7 +138,7 @@ for i in $(seq 1 180); do
   fi
   sleep 5
 done
-curl -s --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 || { echo "FATAL: eval server not ready"; exit 1; }
+curl -fs --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 || { echo "FATAL: eval server not ready"; exit 1; }
 
 export VISION_OPD_CHECKPOINT="${EVAL_CKPT}"
 export VISION_OPD_SERVED_MODEL="${EVAL_SERVED_MODEL}"
@@ -156,6 +162,9 @@ echo "== v2 rule-based benchmarks (${V2_BENCHMARKS}) =="
   --execute
 
 echo "== summary =="
+if [[ "${EVAL_CAPTURE_SERVER_METRICS:-0}" == "1" ]]; then
+  curl -fs --max-time 10 "http://127.0.0.1:${EVAL_PORT}/metrics" > "${EVAL_LOG}.metrics"
+fi
 "${PY}" -m dual_track_opd.eval.project_summary "${OUT_ROOT}/${EVAL_RUN_NAME}" \
   --config "${REPO_ROOT}/configs/eval/project_vision_opd_v2.yaml" || true
 echo "== DONE. Raw outputs: ${OUT_ROOT}/${EVAL_RUN_NAME} =="

@@ -58,7 +58,8 @@ with trace.open("a", encoding="utf-8") as stream:
 if os.environ.get("FAKE_RUNNER_FAIL_PHASE") == phase:
     raise SystemExit(17)
 if sys.argv[1:]:
-    assert sys.argv[1:] == ["--protocol", "b6-mixed", "--think-mode", "auto"]
+    assert sys.argv[1:] == ["--protocol", "b6-mixed", "--think-mode", os.environ["EVAL_THINK_MODE"]]
+    assert os.environ["EVAL_THINK_MODE"] == os.environ["SFT_RL_THINK_MODE"]
 else:
     assert os.environ.get("SFT_RL_BENCHMARKS") == ""
     assert os.environ.get("SFT_RL_JUDGE_BENCHMARKS") == "mmbench,mathverse"
@@ -154,7 +155,7 @@ for group_suffix, benchmark_ids, judge_policy in groups:
             "correct_counts": [rows // 4] * 4, "jsonls": jsonls,
         }), encoding="utf-8")
     thinking_protocol = {
-        "mode": "auto", "version": None, "system_prompt": None,
+        "mode": os.environ["EVAL_THINK_MODE"], "version": None, "system_prompt": None,
         "math_instruction": None, "assistant_prefill": "",
         "generation_budget_policy": "benchmark_config", "suffix_policy": "native",
     }
@@ -307,13 +308,15 @@ class FollowupAssets:
             },
         })
 
-    def job(self, *, role: str = "final", job_id: str = "test-job", hw_root: Path | None = None) -> dict:
+    def job(self, *, role: str = "final", job_id: str = "test-job", hw_root: Path | None = None,
+            think_mode: str | None = None) -> dict:
         args = SimpleNamespace(
             task="T1", role=role, hw_root=hw_root or self.hw,
             dual_root=self.dual, run_root=self.run_root, eval_root=self.eval_root,
             training_config=self.config, train_python=self.train_python,
             eval_env=self.eval_env, train_supervisor_dir=str(self.supervisor),
             job_id=job_id, poll_seconds=0.01, startup_seconds=0.05, resume_smoke=False,
+            think_mode=think_mode,
             environment={
                 "EVAL_CUDA_TOOLCHAIN": str(self.cuda),
                 "DTOPD_DATASET_ROOT": str(self.dataset),
@@ -342,7 +345,7 @@ def test_success_runs_canonical_smoke_then_full_with_clean_full_environment(asse
     assert result["selected_checkpoint"].endswith("grpo_full/global_step_400/actor/huggingface")
     calls = assets.traces()
     assert [call["phase"] for call in calls] == ["smoke", "full"]
-    assert all(call["args"] == ["--protocol", "b6-mixed", "--think-mode", "auto"] for call in calls)
+    assert all(call["args"] == ["--protocol", "b6-mixed", "--think-mode", "think"] for call in calls)
     assert calls[0]["env"]["EVAL_SMOKE"] == calls[0]["env"]["SFT_RL_SMOKE"] == "1"
     assert calls[1]["env"]["EVAL_SMOKE"] is None and calls[1]["env"]["SFT_RL_SMOKE"] is None
     assert calls[1]["env"]["EVAL_LIMIT"] is None and calls[1]["env"]["SFT_RL_LIMIT"] is None
@@ -358,7 +361,7 @@ def test_explicit_best_uses_protected_model_and_distinct_run_name(assets: Follow
     job = assets.job(role="best", job_id="best-job")
     result = run_job(job)
     assert "protected_runs/grpo_full/global_step_200/actor/huggingface" in result["selected_checkpoint"]
-    assert result["run_name"] == "midterm_t1_grpo_full_best_b6_avg4"
+    assert result["run_name"] == "midterm_t1_grpo_full_best_b6_avg4_think"
     assert all(call["env"]["EVAL_RUN_NAME"] == result["run_name"] for call in assets.traces())
     assert all(call["env"]["EVAL_CKPT"] == result["selected_checkpoint"] for call in assets.traces())
 
@@ -424,7 +427,7 @@ def test_explicit_resume_smoke_reuses_partial_outputs(
     assert process["resume"] is True
     assert (Path(job["job_dir"]) / "smoke_resume.json").is_file()
 
-    manifest_path = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4_smoke_nojudge/run_manifest.json"
+    manifest_path = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4_think_smoke_nojudge/run_manifest.json"
     manifest = json.loads(manifest_path.read_text())
     scienceqa = next(record for record in manifest["runs"] if record["benchmark_id"] == "scienceqa")
     failed = json.loads(json.dumps(scienceqa))
@@ -437,16 +440,17 @@ def test_explicit_resume_smoke_reuses_partial_outputs(
         audit_b6_outputs(assets.job(job_id="audit-without-resume"), "smoke", result["selected_checkpoint"])
 
 
-def test_resume_smoke_rejects_checkpoint_mismatch(
-    assets: FollowupAssets, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("changed_field", ["checkpoint_path", "thinking_protocol"])
+def test_resume_smoke_rejects_identity_mismatch(
+    assets: FollowupAssets, monkeypatch: pytest.MonkeyPatch, changed_field: str,
 ) -> None:
     monkeypatch.setenv("FAKE_MISSING_SMOKE_RESULT", "1")
     with pytest.raises(ValueError):
         run_job(assets.job(job_id="partial"))
     monkeypatch.delenv("FAKE_MISSING_SMOKE_RESULT")
-    manifest_path = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4_smoke/run_manifest.json"
+    manifest_path = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4_think_smoke/run_manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    manifest["checkpoint_path"] = "/different/model"
+    manifest[changed_field] = "/different/model" if changed_field == "checkpoint_path" else {"mode": "auto"}
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     job = assets.job(job_id="unsafe-resume")
     job["resume_smoke"] = True
@@ -503,7 +507,7 @@ def test_remi_smoke_and_full_denominators_are_distinct(
 
 def test_full_limit_and_inconsistent_sample_counts_fail_audit(assets: FollowupAssets) -> None:
     job = assets.job()
-    run_dir = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4"
+    run_dir = assets.eval_root / "midterm_t1_grpo_full_final_b6_avg4_think"
     with pytest.raises(ValueError):
         audit_b6_outputs(job, "full", "missing")
     run_job(job)
@@ -632,7 +636,7 @@ def test_one_bash_shell_plan_help_and_syntax(assets: FollowupAssets) -> None:
 
 def make_active_followup(assets: FollowupAssets) -> tuple[dict, str]:
     (assets.hw / "src").symlink_to(ROOT / "src", target_is_directory=True)
-    source = assets.job(job_id="active-sidecar-source")
+    source = assets.job(job_id="active-sidecar-source", think_mode="auto")
     source_dir = Path(source["job_dir"])
     checkpoint = str(
         assets.run_root / "T1/grpo_full/global_step_400/actor/huggingface"

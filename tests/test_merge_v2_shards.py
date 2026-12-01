@@ -111,7 +111,6 @@ def test_midterm_merge_rejects_old_shards_and_merged_outputs(tmp_path: Path) -> 
             config_path=CONFIG,
             benchmark_ids=("gqa", "mmmu_pro"),
         )
-
     shard_a = make_shard(tmp_path, "a", ["gqa"])
     output = tmp_path / "merged"
     output.mkdir()
@@ -130,3 +129,20 @@ def test_midterm_merge_rejects_old_shards_and_merged_outputs(tmp_path: Path) -> 
             config_path=CONFIG,
             benchmark_ids=("gqa", "mmmu_pro"),
         )
+
+
+def test_merge_rejects_cross_mode_overwrite(tmp_path: Path) -> None:
+    runs = [make_shard(tmp_path, "a", ["gqa"]), make_shard(tmp_path, "b", ["mmmu_pro"])]
+    output = tmp_path / "merged"
+    selection = ("gqa", "mmmu_pro")
+    merge_shards(output, runs, config_path=CONFIG, benchmark_ids=selection)
+    existing = output / "run_manifest.json"
+    original = existing.read_bytes()
+    for run in runs:
+        path = run / "run_manifest.json"
+        data = json.loads(path.read_text())
+        data["thinking_protocol"] = {"mode": "think"}
+        path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="merged thinking_protocol mismatch"):
+        merge_shards(output, runs, config_path=CONFIG, benchmark_ids=selection)
+    assert existing.read_bytes() == original

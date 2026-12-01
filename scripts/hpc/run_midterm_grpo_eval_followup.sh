@@ -31,6 +31,8 @@ usage() {
 Wait for the bound aligned full-GRPO supervisor, validate its completion, run seven-task
 B6 smoke, audit results, then run full B6. All paths and offline environment are built in.
 The default evaluates final step 400 only; best is a separate explicit evaluation.
+Formal runs default to Think and use the allocated GPUs. Select --think-mode auto
+and set EVAL_GPU_IDS= for an original native two-shard resume.
 
   bash scripts/hpc/run_midterm_grpo_eval_followup.sh T1 --execute
   bash scripts/hpc/run_midterm_grpo_eval_followup.sh T1 --role best --execute
@@ -57,6 +59,7 @@ fi
 [[ "$TASK" == "T1" || "$TASK" == "T5" ]] || { usage; exit 2; }
 shift
 ROLE=final
+THINK_MODE=""
 EXECUTE=0
 RESUME_SMOKE=0
 while [[ $# -gt 0 ]]; do
@@ -67,6 +70,11 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --execute) EXECUTE=1; shift ;;
+    --think-mode)
+      [[ $# -ge 2 ]] || die "--think-mode needs auto, think or no-think"
+      THINK_MODE="$2"
+      shift 2
+      ;;
     --resume-smoke) RESUME_SMOKE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown argument: $1" ;;
@@ -91,6 +99,9 @@ ARGS=(
 )
 if [[ "$RESUME_SMOKE" == "1" ]]; then
   ARGS+=(--resume-smoke)
+fi
+if [[ -n "$THINK_MODE" ]]; then
+  ARGS+=(--think-mode "$THINK_MODE")
 fi
 if [[ -n "${TRAIN_SUPERVISOR_DIR:-}" ]]; then
   ARGS+=(--train-supervisor-dir "$TRAIN_SUPERVISOR_DIR")

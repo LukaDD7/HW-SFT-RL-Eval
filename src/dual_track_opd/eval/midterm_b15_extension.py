@@ -17,6 +17,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any, Mapping
 
+from .gpu_resources import resolve_gpu_ids
 from .midterm_b6_followup import (
     REPEATS,
     SEEDS,
@@ -38,8 +39,10 @@ from .midterm_b6_judged_sidecar import (
     JOB_KIND as SIDECAR_JOB_KIND,
     _verify_source,
     bind_source_job,
+    completed_followup,
 )
 from .project_summary import summarize_run
+from .thinking_adapter import VALID_MODES, formal_think_mode
 
 
 JOB_KIND = "midterm_b15_extension"
@@ -104,7 +107,23 @@ class WorkerSpec:
     groups: tuple[GroupSpec, ...]
 
 
-def worker_specs(environment: Mapping[str, str]) -> tuple[WorkerSpec, ...]:
+def worker_specs(environment: Mapping[str, str], devices: tuple[str, ...] = ()) -> tuple[WorkerSpec, ...]:
+    if devices:
+        resources = {
+            "EVAL_GPU_IDS": ",".join(devices),
+            "EVAL_PORT": environment.get("EVAL_PORT", "8000"),
+            "EVAL_JUDGE_PORT": environment.get("EVAL_JUDGE_PORT", "8001"),
+            "EVAL_WORKERS_PER_GPU": environment.get("EVAL_WORKERS_PER_GPU", "8"),
+        }
+        if any(not value.isdigit() for key, value in resources.items() if key.endswith("_PORT")):
+            raise ValueError("Extension endpoint ports must be nonnegative integers")
+        return (WorkerSpec(
+            "all", "all", resources,
+            (
+                GroupSpec("nojudge", "_nojudge", "defer", ("mv_math", "mmsi_bench", "blink")),
+                GroupSpec("judged", "_judged", "score", ("mathvista", "mmvet")),
+            ),
+        ),)
     values = {
         key: str(environment.get(key, default))
         for key, default in (
@@ -171,7 +190,7 @@ def _active_judged_resources(eval_root: Path, source_job_path: Path) -> list[dic
 
 
 def _resource_values(environment: Mapping[str, Any], keys: tuple[str, ...]) -> set[str]:
-    return {str(environment[key]) for key in keys if str(environment.get(key, ""))}
+    return {part for key in keys for part in str(environment.get(key, "")).split(",") if part}
 
 
 def output_directories(job: Mapping[str, Any], worker: WorkerSpec) -> list[Path]:
@@ -198,7 +217,11 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
     hw_root = _absolute(args.hw_root)
     eval_root = _absolute(args.eval_root)
     eval_env = _absolute(args.eval_env)
-    source_path, source_job = bind_source_job(eval_root, args.task, args.followup_job_dir)
+    devices = resolve_gpu_ids(args.environment)
+    think_mode = formal_think_mode(args.environment, getattr(args, "think_mode", None))
+    source_path, source_job = bind_source_job(
+        eval_root, args.task, args.followup_job_dir, include_completed=bool(devices),
+    )
     if _absolute(source_job["paths"]["hw_root"]) != hw_root:
         raise ValueError("Extension HWEval root differs from the bound follow-up")
     checkpoint = _absolute(_load_json(source_path.parent / "training_validation.json")["selected_checkpoint"])
@@ -211,27 +234,33 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
     )
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}", job_id):
         raise ValueError(f"Unsafe extension job id: {job_id!r}")
-    specs = worker_specs(args.environment)
-    occupied_gpus = _resource_values(
-        source_job["eval"]["environment"], ("EVAL_GPU", "EVAL_V2_SECOND_GPU", "EVAL_JUDGE_GPU")
-    )
-    occupied_ports = _resource_values(
-        source_job["eval"]["environment"], ("EVAL_PORT", "EVAL_V2_SECOND_PORT", "EVAL_JUDGE_PORT")
-    )
+    specs = worker_specs(args.environment, devices)
+    source_environment = source_job["eval"]["environment"]
+    occupied_gpus: set[str] = set()
+    occupied_ports: set[str] = set()
+    if not completed_followup(source_path.parent):
+        if source_environment.get("EVAL_GPU_IDS"):
+            occupied_gpus = _resource_values(source_environment, ("EVAL_GPU_IDS",))
+        else:
+            occupied_gpus = _resource_values(source_environment, ("EVAL_GPU", "EVAL_V2_SECOND_GPU", "EVAL_JUDGE_GPU"))
+        occupied_ports = _resource_values(source_environment, ("EVAL_PORT", "EVAL_V2_SECOND_PORT", "EVAL_JUDGE_PORT"))
     for record in _active_judged_resources(eval_root, source_path):
         resources = record["resources"]
         occupied_gpus |= _resource_values(resources, ("EVAL_GPU", "EVAL_JUDGE_GPU"))
         occupied_ports |= _resource_values(resources, ("EVAL_PORT", "EVAL_JUDGE_PORT"))
-    allocated_gpus = [spec.resources[key] for spec in specs for key in spec.resources if key.endswith("_GPU")]
+    allocated_gpus = list(devices) if devices else [
+        spec.resources[key] for spec in specs for key in spec.resources if key.endswith("_GPU")
+    ]
     allocated_ports = [spec.resources[key] for spec in specs for key in spec.resources if key.endswith("_PORT")]
-    if len(set(allocated_gpus)) != 3 or set(allocated_gpus) & occupied_gpus:
-        raise ValueError(f"Extension GPUs must be three distinct unused devices: {allocated_gpus}")
-    if len(set(allocated_ports)) != 3 or set(allocated_ports) & occupied_ports:
-        raise ValueError(f"Extension endpoint ports must be three distinct unused ports: {allocated_ports}")
+    if len(set(allocated_gpus)) != len(allocated_gpus) or set(allocated_gpus) & occupied_gpus:
+        raise ValueError(f"Extension GPUs must be distinct unused devices: {allocated_gpus}")
+    if len(set(allocated_ports)) != len(allocated_ports) or set(allocated_ports) & occupied_ports:
+        raise ValueError(f"Extension endpoint ports must be distinct unused ports: {allocated_ports}")
     workers = {}
+    mode_suffix = "" if think_mode == "auto" else f"_{think_mode}"
     for spec in specs:
         workers[spec.name] = {
-            "run_name": f"midterm_{args.task.lower()}_grpo_full_{source_job['role']}_b15_{spec.run_label}_avg4",
+            "run_name": f"midterm_{args.task.lower()}_grpo_full_{source_job['role']}_b15_{spec.run_label}_avg4{mode_suffix}",
             "resources": dict(spec.resources),
             "groups": [
                 {
@@ -254,7 +283,7 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
         "source_job": source_job,
         "checkpoint": str(checkpoint),
         "protocol": "project15-extension",
-        "think_mode": "auto",
+        "think_mode": think_mode,
         "repeat_count": REPEATS,
         "seeds": list(SEEDS),
         "temperature": 1.0,
@@ -277,7 +306,7 @@ def build_job(args: argparse.Namespace) -> dict[str, Any]:
 
 def _canonical_command(job: Mapping[str, Any]) -> list[str]:
     return [
-        "bash", job["paths"]["runner"], "--protocol", "project15-extension", "--think-mode", "auto",
+        "bash", job["paths"]["runner"], "--protocol", "project15-extension", "--think-mode", job["think_mode"],
     ]
 
 
@@ -355,7 +384,7 @@ def _build_resume_binding(
         if source.get(key) != job.get(key):
             raise ValueError(f"Resume source differs in {key}: {source_dir}")
     workers = {}
-    for name in ("mmsi_blink", "math_judged"):
+    for name in job["workers"]:
         worker = _worker_spec(job, name)
         source_worker_dir = source_dir / "workers" / name
         process_path = source_worker_dir / "smoke_process.json"
@@ -429,7 +458,7 @@ def _validate_resume_smoke(job: Mapping[str, Any], worker_name: str | None = Non
     expected = _build_resume_binding(job, source_dir, require_empty_full=worker_name is None)
     if binding != expected:
         raise ValueError(f"Reused smoke evidence or hashes changed: {source_dir}")
-    names = ("mmsi_blink", "math_judged") if worker_name is None else (worker_name,)
+    names = job["workers"] if worker_name is None else (worker_name,)
     return {
         name: audit_worker_outputs(job, name, "smoke", job["checkpoint"])
         for name in names
@@ -437,7 +466,7 @@ def _validate_resume_smoke(job: Mapping[str, Any], worker_name: str | None = Non
 
 
 def _worker_spec(job: Mapping[str, Any], name: str) -> WorkerSpec:
-    if name not in {spec.name for spec in worker_specs({})}:
+    if name not in {"all", "mmsi_blink", "math_judged"} or name not in job["workers"]:
         raise ValueError(f"Unknown extension worker: {name}")
     record = job["workers"][name]
     return WorkerSpec(
@@ -458,6 +487,7 @@ def plan_summary(job: Mapping[str, Any]) -> dict[str, Any]:
         "result_boundary": job["result_boundary"], "workers": job["workers"],
         "job_dir": job["job_dir"], "output_root": job["paths"]["output_root"],
         "resume_smoke": bool(job.get("resume_smoke")),
+        "think_mode": job["think_mode"],
         "command": _canonical_command(job),
     }
     if job.get("resume_smoke"):
@@ -535,6 +565,9 @@ def worker_environment(job: Mapping[str, Any], worker: WorkerSpec, phase: str) -
     environment.update({
         "DTOPD_EVAL_ROOT": job["paths"]["output_root"],
         "EVAL_RUN_NAME": job["workers"][worker.name]["run_name"],
+        "EVAL_THINK_MODE": job["think_mode"],
+        "SFT_RL_THINK_MODE": job["think_mode"],
+        "EVAL_GPU_IDS": worker.resources.get("EVAL_GPU_IDS", ""),
         "SFT_RL_EVAL_CONFIG": CONFIG,
         "SFT_RL_BENCHMARKS": ",".join(nojudge),
         "SFT_RL_JUDGE_BENCHMARKS": ",".join(judged),
@@ -673,7 +706,7 @@ def audit_worker_outputs(
             or manifest.get("sampling_temperature") != 1.0
             or manifest.get("protocol") != "avg@4"
             or manifest.get("judge_policy") != group.judge_policy
-            or manifest.get("thinking_protocol", {}).get("mode") != "auto"
+            or manifest.get("thinking_protocol", {}).get("mode") != job["think_mode"]
             or _absolute(manifest.get("checkpoint_path", "")) != expected_checkpoint
             or manifest.get("requested_benchmarks") != list(group.benchmarks)
         ):
@@ -740,7 +773,7 @@ def audit_worker_outputs(
         "status": "PASS", "kind": "midterm_b15_extension_result_audit",
         "worker": worker.name, "phase": phase, "validated_at_utc": _utc_now(),
         "checkpoint": str(expected_checkpoint), "protocol": "project15-extension",
-        "think_mode": "auto", "repeat_count": REPEATS, "seeds": list(SEEDS),
+        "think_mode": job["think_mode"], "repeat_count": REPEATS, "seeds": list(SEEDS),
         "temperature": 1.0, "aggregation": "avg@4", "groups": groups, "metrics": metrics,
         "formal_report_gate": "REQUIRES_SAMPLE_COMPLETENESS_TRUNCATION_AND_JUDGE_VALIDITY_REVIEW",
         "result_boundary": "independent_project15_extension_not_b6",
@@ -835,13 +868,13 @@ def run_job(job: Mapping[str, Any]) -> dict[str, Any]:
     _verify_source(job)
     job_dir = _absolute(job["job_dir"])
     _progress(job_dir, "RUNNING_PARALLEL_WORKERS", checkpoint=job["checkpoint"], schedule="per-worker smoke gate then full")
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="b15") as executor:
-        futures = [executor.submit(run_worker, job, name) for name in ("mmsi_blink", "math_judged")]
+    with ThreadPoolExecutor(max_workers=len(job["workers"]), thread_name_prefix="b15") as executor:
+        futures = [executor.submit(run_worker, job, name) for name in job["workers"]]
         results = [future.result() for future in futures]
     _progress(job_dir, "COMPLETED", checkpoint=job["checkpoint"])
     metrics = {key: value for result in results for key, value in result["full_metrics"].items()}
     if set(metrics) != set(EXTENSION_BENCHMARKS):
-        raise ValueError("The two extension workers did not produce exactly five benchmark results")
+        raise ValueError("The extension did not produce exactly five benchmark results")
     return {
         "status": "PASS", "task": job["task"], "role": job["role"],
         "checkpoint": job["checkpoint"], "benchmarks": list(EXTENSION_BENCHMARKS),
@@ -878,6 +911,7 @@ def build_parser() -> argparse.ArgumentParser:
     for action in ("plan", "launch"):
         subparser = subparsers.add_parser(action)
         subparser.add_argument("--task", required=True, choices=("T1", "T5"))
+        subparser.add_argument("--think-mode", choices=VALID_MODES)
         subparser.add_argument("--hw-root", type=Path, required=True)
         subparser.add_argument("--eval-root", type=Path, required=True)
         subparser.add_argument("--eval-env", type=Path, required=True)
