@@ -1,12 +1,15 @@
-# T1 Base + GRPO: interim B6 results
+# T1 Base + GRPO: B6 interim and B15 extension results
 
-Snapshot: 2026-11-30 14:21 UTC.
+Snapshot: 2026-12-01 UTC.
 
-This is an **interim five-of-seven result record**, not the final B6 acceptance
+This record combines an **interim five-of-seven B6 result set** with the
+**five-task B15 extension result set**. It is not the final B6 acceptance
 report. GQA, MMMU-Pro, ScienceQA, MMBench, and MathVerse have complete avg@4
 metrics. ReMI generation is complete but its official exact aggregate is still
-pending; MindCube is still running. No cross-task macro score or method-
-superiority claim is made here.
+pending; MindCube has not completed four repeats. All five B15 metrics are
+present and its controller result is PASS, subject to the report-validity
+boundary below. No cross-suite macro score or method-superiority claim is made
+here.
 
 ## Run identity and protocol
 
@@ -91,6 +94,74 @@ The low at-cap rates do not replace the required final sample-level and judge-
 validity review. No completed metric above is marked format-limited on the
 basis of this audit.
 
+## B15 extension results (separate from B6)
+
+The B15 extension evaluated the same final step-400 checkpoint under
+`project15-extension`, with the same four seeds and temperature 1.0. Its five
+metrics are complete. They are **not** part of the seven-task B6 score.
+
+MMSI-Bench, BLINK, and MV-MATH values below are multiplied by 100 for display;
+MathVista and MMVet are native on the 0–100 scale. Each avg@4 value was
+recomputed from the four repeat files and matches the corresponding summary or
+strict MV-MATH aggregate.
+
+| Benchmark | Seed 42 | Seed 43 | Seed 44 | Seed 45 | avg@4 | Scored rows/repeat |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MMSI-Bench | 31.0000 | 30.6000 | 30.4000 | 30.6000 | **30.6500** | 1,000 |
+| BLINK | 66.3173 | 66.4923 | 66.6477 | 66.4494 | **66.4767** | 1,901 |
+| MathVista | 73.7000 | 73.7000 | 73.7333 | 72.7000 | **73.4583** | 3,000 |
+| MMVet | 76.0550 | 76.1468 | 79.1284 | 75.5963 | **76.7317** | 218 |
+| MV-MATH | 41.3141 | 42.5585 | 42.3594 | 43.6536 | **42.4714** | 2,009 |
+
+Primary metrics are MMSI-Bench `average`, BLINK `blink_acc` (equal weight over
+14 subtasks), MathVista `llm_as_judge_eval`, MMVet `gpt_eval_score`, and
+MV-MATH `strict_weighted_accuracy`. MathVista reports three prompt variants
+(CoT, format, and solution), each with 1,000 testmini questions. MMSI-Bench and
+BLINK are deterministic. MathVista/MMVet use the pinned judge implementation
+with local `Qwen3-VL-32B-Instruct`; MV-MATH uses its official judge
+implementation with the same local judge model and the strict completed-answer
+gate.
+
+### B15 dataset and replay sources
+
+| Benchmark | Task/version and source |
+| --- | --- |
+| MMSI-Bench | `mmsi_bench_offline`; local `assets/datasets/MMSI-Bench/MMSI_Bench.parquet` |
+| BLINK | `blink_offline`; 14 local `assets/datasets/BLINK/*/val-*.parquet` subsets |
+| MathVista | `mathvista_testmini_offline`; local `assets/datasets/MathVista/data/testmini-*.parquet` |
+| MMVet | `mmvet_offline`; local `assets/datasets/MMVet/data/test-*.parquet` |
+| MV-MATH | `replay_openai`; local `assets/remi_replay/raw_responses/qwen3vl8b_MV_MATH_len65536_maxtok1024_raw.jsonl` plus the pinned local MV-MATH dataset |
+
+The B15 logical dataset-manifest hashes are
+`46979116b58571846250e5b795f92c3291abef3c5f3293eea6a72707dc24c84b`
+(MMSI-Bench/BLINK),
+`f25fb4fbf627b8008930de1b2ec5b58e66c88b5d765a4b71817197ae73ebe4cc`
+(MathVista/MMVet), and
+`36e7d3c176bf8be772e4b1f165367b90a47819f300f4cae8900d2dfb44ef85d2`
+(MV-MATH).
+
+### B15 sample completeness and validity audit
+
+For the four lmms-eval benchmarks, original and effective counts are equal.
+The same conservative `token_counts[0].output_tokens >= max_new_tokens` proxy
+used above gives:
+
+| Benchmark | Generation cap | At-cap / total rows | Rate |
+| --- | ---: | ---: | ---: |
+| MMSI-Bench | 2,048 | 0 / 4,000 | 0% |
+| BLINK | 2,048 | 0 / 7,604 | 0% |
+| MathVista | 4,096 | 22 / 12,000 | 0.183% |
+| MMVet | 2,048 | 0 / 872 | 0% |
+
+For MV-MATH, the required strict audit reports **22 / 8,036 completion-gated
+rows (0.274%)** and **zero judge-unparsed-or-unextracted rows**. Its
+completion-gated count is not relabeled as the lmms-eval at-cap proxy.
+
+The B15 controller exited with return code 0 and result status `PASS` at
+2026-11-30 15:59:11 UTC. These checks establish result-file and sample
+accounting; independent judge-validity review and reviewer sign-off remain
+separate formal-report gates.
+
 ## Pending results and acceptance boundary
 
 - **ReMI:** all four replay files contain exactly 2,600 valid JSON rows, with
@@ -98,11 +169,14 @@ basis of this audit.
   `remi_reeval.py --mode exact --aggregate-mean` result is not yet present;
   `summary.json` correctly remains `official_evaluator_pending`. Do not substitute
   the old `normalized_exact_diagnostic`.
-- **MindCube:** full generation is still running; no partial repeat is reported
-  as an avg@4 result.
-- **B15 extension:** MMSI-Bench, BLINK, MathVista, MMVet, and MV-MATH are a
-  separate exploratory extension and are not included in this B6 table.
-- Independent reviewer sign-off, the complete seven-task audit, and immutable
+- **MindCube:** repeats 0 and 1 have complete result JSON files. Repeat 2
+  started on 2026-11-30 but did not produce a result; `full.log` last changed
+  at 19:05:48 UTC. No partial repeat is reported as an avg@4 result.
+- **B15 extension:** all five metrics are tabulated above and the controller
+  returned PASS. They remain an independent extension and do not complete B6
+  acceptance.
+- The main B6 follow-up has no terminal status or full-validation receipt.
+  Independent reviewer sign-off, the complete seven-task audit, and immutable
   external raw-artifact links are still pending. These interim results must not
   be used alone to claim an advantage over T2/T3 or any other training arm.
 
@@ -122,6 +196,18 @@ The judged group ran through its audited parallel entrypoint:
 bash scripts/hpc/run_midterm_b6_judged_sidecar.sh T1 --execute
 ```
 
+The complete B15 extension used:
+
+```bash
+bash scripts/hpc/run_midterm_b15_extension.sh T1 --resume-smoke --execute
+```
+
+Its exact per-repeat generation/scoring commands, execution commits, and
+environment are recorded in the external B15 `job.json` and `run_manifest.json`
+files. MV-MATH strict scoring uses
+`dual_track_opd.eval.score_mv_math` with `--mode strict`; ReMI remains subject
+to the exact command above before any score is reported.
+
 The truncation audit used the existing read-only utility once per benchmark:
 
 ```bash
@@ -135,7 +221,9 @@ Raw outputs remain outside Git under:
 /inspire/hdd/global_user/mengweicheng-240108120092/lzy/eval_runs/midterm-matched-grpo-20261125
 ```
 
-Relevant subdirectories are `midterm_t1_grpo_full_final_b6_avg4` (merged v2),
+Relevant B6 subdirectories are `midterm_t1_grpo_full_final_b6_avg4` (merged v2),
 `..._nojudge` (ReMI/ScienceQA/MindCube), and `..._judged`
-(MMBench/MathVerse). No dataset, checkpoint, replay JSONL, raw sample JSONL, or
-log is included in this repository commit.
+(MMBench/MathVerse). B15 raw outputs are under `b15_extension/`; its controller
+and worker receipts are under `b15_extension_jobs/T1_final_b15_20261130T124821Z_2952650`.
+No dataset, checkpoint, replay JSONL, raw sample JSONL, or log is included in
+this repository commit.
