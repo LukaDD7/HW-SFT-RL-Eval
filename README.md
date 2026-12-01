@@ -7,9 +7,9 @@ tests, audits, and agent collaboration rules. Model checkpoints, benchmark
 datasets, ReMI replay sources, and raw outputs are intentionally external and
 are managed as Hugging Face assets.
 
-## 中期 T1 / T3 结果
+## 中期 T1 / T2 / T3 结果
 
-2026 年 12 月 1 日汇总。T1 为 RL-only（Base + GRPO），T3 为 Base → ISO/MOPD → RLSD/RLRT。两表均使用 `auto` 评测的百分制成绩，当前对照采用 seed 43 单轮表。
+2026 年 12 月 1 日汇总。T1 为 RL-only（Base + GRPO），T2 为 Base + RLSD/RLRT，T3 为 Base → ISO/MOPD → RLSD/RLRT。两表均使用 `auto` 评测的百分制成绩，当前对照采用 seed 43 单轮表。
 
 - 综合 AVG 选 MMMU-Pro、MMBench，数学 AVG 选 ReMI、MathVerse，VQA AVG 选 GQA、MindCube。组内 benchmark 等权，三项综合 AVG 等权平均三个组均分。
 - 百分点差为 T3 − T1，相对提升为分差 ÷ T1 × 100%。所有均分和差值均按源分数计算，再显示两位小数。
@@ -19,21 +19,24 @@ are managed as Hugging Face assets.
 | 指标 | MMMU-Pro | MMBench | 综合 AVG | ReMI | DynaMath | MathVerse | 数学 AVG | ViewSpatial-Bench | GQA | MindCube | VQA AVG | 三项综合 AVG |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | T1 得分 | 49.88 | 83.42 | 66.65 | 28.62 |  | 54.39 | 41.50 |  | 61.31 | 34.60 | 47.95 | 52.04 |
+| T2 得分 | 46.07 | 85.40 | 65.73 | 32.85 |  | 55.69 | 44.27 |  | 61.81 | 32.05 | 46.93 | 52.31 |
 | T3 得分 | 56.82 | 85.31 | 71.07 | 46.73 |  | 66.93 | 56.83 |  | 61.41 | 30.54 | 45.98 | 57.96 |
-| 绝对差（百分点） | +6.94 | +1.89 | +4.41 | +18.12 |  | +12.54 | +15.33 |  | +0.10 | −4.06 | −1.98 | +5.92 |
-| 相对提升 | +13.90% | +2.27% | +6.62% | +63.31% |  | +23.05% | +36.93% |  | +0.17% | −11.74% | −4.13% | +11.38% |
+| T3 − T1（百分点） | +6.94 | +1.89 | +4.41 | +18.12 |  | +12.54 | +15.33 |  | +0.10 | −4.06 | −1.98 | +5.92 |
+| T3 对 T1 相对提升 | +13.90% | +2.27% | +6.62% | +63.31% |  | +23.05% | +36.93% |  | +0.17% | −11.74% | −4.13% | +11.38% |
 
 ### Avg@4（seed 42–45）
 
 | 指标 | MMMU-Pro | MMBench | 综合 AVG | ReMI | DynaMath | MathVerse | 数学 AVG | ViewSpatial-Bench | GQA | MindCube | VQA AVG | 三项综合 AVG |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | T1 得分 | 50.81 | 83.31 | 67.06 | 28.29 |  | 54.14 | 41.22 |  | 61.30 |  |  |  |
+| T2 得分 | 46.00 | 85.33 | 65.66 | 32.70 |  | 55.57 | 44.14 |  | 61.75 | 32.09 | 46.92 | 52.24 |
 | T3 得分 | 58.01 | 85.50 | 71.75 | 46.48 |  | 66.90 | 56.69 |  | 61.40 | 30.68 | 46.04 | 58.16 |
-| 绝对差（百分点） | +7.20 | +2.19 | +4.69 | +18.19 |  | +12.75 | +15.47 |  | +0.10 |  |  |  |
-| 相对提升 | +14.16% | +2.63% | +7.00% | +64.31% |  | +23.56% | +37.54% |  | +0.16% |  |  |  |
+| T3 − T1（百分点） | +7.20 | +2.19 | +4.69 | +18.19 |  | +12.75 | +15.47 |  | +0.10 |  |  |  |
+| T3 对 T1 相对提升 | +14.16% | +2.63% | +7.00% | +64.31% |  | +23.56% | +37.54% |  | +0.16% |  |  |  |
 
-- T1 MindCube 已完成 seed 42、43，四轮均分待补齐，因此 T1 的 MindCube、VQA AVG、三项综合 AVG 及其差值留空。T3 MindCube 的四轮成绩已齐。DynaMath 和 ViewSpatial-Bench 暂无这两组的同口径成绩。
-- MathVerse 的 avg@4 生成触顶率为 T1 **0.22%**、T3 **24.18%**，仍待结合原始输出复核。原始汇总中的 ScienceQA 单项成绩见来源报告。[中期评测来源](<https://github.com/LukaDD7/HW-SFT-RL-Eval/blob/99237d08eed33b937b54571560226615f97a98bc/docs/midterm_report_202611/t1_t3_midterm_comparison.md>) · [T1 逐 seed 成绩](<https://github.com/LukaDD7/HW-SFT-RL-Eval/blob/d7eb44604f8a0c81f652403116f82d1b5045b4be/docs/midterm_report_202611/t1_grpo_per_seed_results.csv>)
+- T1 MindCube 已完成 seed 42、43，四轮均分待补齐，因此 T1 的 MindCube、VQA AVG、三项综合 AVG 及其差值留空。T2 和 T3 的 MindCube 四轮成绩已齐。DynaMath 和 ViewSpatial-Bench 暂无同口径成绩。
+- T2 的 seed 43 和 avg@4 取自 11 月 30 日评测包 `issue_outputs.tar.gz` 中的 `t2_base_mix30k_rebuilt_20261128_v7_auto_midterm7_avg4_b6_per_repeat.csv`，并与 `b6_score_matrix.json` 核对。
+- MathVerse 的 avg@4 生成触顶率为 T1 **0.22%**、T2 **46.88%**、T3 **24.18%**。T2 的 MMMU-Pro 触顶率为 **25.59%**。触顶较多的项目仍待结合原始输出复核。原始汇总中的 ScienceQA 单项成绩见来源报告。[中期评测来源](<https://github.com/LukaDD7/HW-SFT-RL-Eval/blob/99237d08eed33b937b54571560226615f97a98bc/docs/midterm_report_202611/t1_t3_midterm_comparison.md>) · [T1 逐 seed 成绩](<https://github.com/LukaDD7/HW-SFT-RL-Eval/blob/d7eb44604f8a0c81f652403116f82d1b5045b4be/docs/midterm_report_202611/t1_grpo_per_seed_results.csv>)
 
 ## Scope
 
