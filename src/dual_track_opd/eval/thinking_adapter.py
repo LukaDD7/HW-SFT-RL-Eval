@@ -51,22 +51,26 @@ SUFFIXES = {
 }
 TASK_ALIASES = {
     "gqa": "gqa", "gqa_v2": "gqa",
-    "mmbench": "mmbench", "mmbench_en_dev": "mmbench",
+    "mmbench": "mmbench", "mmbench_en_dev": "mmbench", "mmbench_en_dev_offline": "mmbench",
     "viewspatial": "viewspatial", "viewspatial_v2": "viewspatial",
     "mmmu_pro": "mmmu_pro", "mmmu_pro_standard": "mmmu_pro", "mmmu_pro_standard_v2": "mmmu_pro",
     "dynamath": "dynamath", "dynamath_reasoning": "dynamath", "dynamath_reasoning_v2": "dynamath",
     "remi": "remi",
-    "mindcube": "mindcube", "mindcube_full": "mindcube",
+    "mindcube": "mindcube", "mindcube_full": "mindcube", "mindcube_full_offline": "mindcube",
     "vqav2": "vqav2", "vqav2_val": "vqav2",
-    "scienceqa": "scienceqa", "scienceqa_img": "scienceqa",
+    "scienceqa": "scienceqa", "scienceqa_img": "scienceqa", "scienceqa_img_offline": "scienceqa",
     "mv_math": "mv_math", "mv-math": "mv_math",
-    "mathverse": "mathverse", "mathverse_testmini": "mathverse",
+    "mathverse": "mathverse", "mathverse_testmini": "mathverse", "mathverse_testmini_offline": "mathverse",
     "mathvista": "mathvista", "mathvista_testmini": "mathvista",
     "mathvista_testmini_cot": "mathvista", "mathvista_testmini_format": "mathvista",
     "mathvista_testmini_solution": "mathvista",
-    "mmsi_bench": "mmsi_bench",
-    "blink": "blink",
-    "mmvet": "mmvet",
+    "mathvista_testmini_offline": "mathvista",
+    "mathvista_testmini_cot_offline": "mathvista",
+    "mathvista_testmini_solution_offline": "mathvista",
+    "mathvista_testmini_format_offline": "mathvista",
+    "mmsi_bench": "mmsi_bench", "mmsi_bench_offline": "mmsi_bench",
+    "blink": "blink", "blink_offline": "blink",
+    "mmvet": "mmvet", "mmvet_offline": "mmvet",
 }
 _ENV_KEYS = (
     "VISION_OPD_THINK_SYSTEM_PROMPT", "VISION_OPD_THINK_MATH_INSTRUCTION",
@@ -84,6 +88,12 @@ def normalize_mode(value: str | None) -> str:
 
 def mode_from_environment(env=None) -> str:
     return normalize_mode((os.environ if env is None else env).get(THINK_MODE_ENV))
+
+
+def formal_think_mode(environment, explicit: str | None = None) -> str:
+    return normalize_mode(
+        explicit or environment.get("EVAL_THINK_MODE") or environment.get(THINK_MODE_ENV) or "think"
+    )
 
 
 def apply_environment(env: MutableMapping[str, str], mode: str | None = None):

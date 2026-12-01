@@ -71,14 +71,21 @@ case "${THINK_MODE}" in
 esac
 export SFT_RL_THINK_MODE="${THINK_MODE}"
 JUDGE_API_URL="http://127.0.0.1:${JUDGE_PORT}/v1"
-JUDGE_BENCHMARKS_RAW="${SFT_RL_JUDGE_BENCHMARKS-mmbench}"
+BENCH1="${SFT_RL_BENCHMARKS-gqa,dynamath,viewspatial,mmmu_pro,remi}"
+BENCH2="${SFT_RL_JUDGE_BENCHMARKS-mmbench}"
 JUDGE_ENABLED=0
-[[ -n "${JUDGE_BENCHMARKS_RAW//,/}" ]] && JUDGE_ENABLED=1
+if [[ -n "${BENCH2//,/}" || ( "${SFT_RL_PARALLEL_GROUPS:-0}" == "1" && ",${BENCH1}," == *,mv_math,* ) ]]; then
+  JUDGE_ENABLED=1
+fi
 
 [ -f "${SFT_RL_MODEL_HF}/model.safetensors" ] || compgen -G "${SFT_RL_MODEL_HF}/model-*.safetensors" >/dev/null || { echo "FATAL: no model.safetensors/model-*.safetensors in ${SFT_RL_MODEL_HF}"; exit 1; }
 [ -x "${PY}" ] && [ -x "${VLLM_BIN}" ] || { echo "FATAL: eval env missing: ${EVAL_ENV}"; exit 1; }
 if [[ "${JUDGE_ENABLED}" == "1" && -z "${SFT_RL_JUDGE_HF}" ]]; then
   echo "FATAL: set SFT_RL_JUDGE_HF or HW_JUDGE_MODEL for judge benchmarks" >&2
+  exit 1
+fi
+if [[ "${JUDGE_ENABLED}" == "1" && "${EVAL_PORT}" == "${JUDGE_PORT}" ]]; then
+  echo "FATAL: generation and judge ports must be distinct" >&2
   exit 1
 fi
 
@@ -112,10 +119,16 @@ fi
 
 cleanup() {
   echo "[sftrl-bench] stopping servers..."
+  if [[ -n "${JUDGED_EVAL_PID:-}" ]]; then
+    kill -- "-${JUDGED_EVAL_PID}" 2>/dev/null || kill "${JUDGED_EVAL_PID}" 2>/dev/null || true
+  fi
   [[ -n "${EVAL_PID:-}" ]] && kill "${EVAL_PID}" 2>/dev/null || true
   [[ -n "${JUDGE_PID:-}" ]] && kill "${JUDGE_PID}" 2>/dev/null || true
+  wait 2>/dev/null || true
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "== SFT-RL benchmarks: model=${SFT_RL_MODEL_HF} =="
 if [[ "${JUDGE_ENABLED}" == "1" ]]; then
@@ -130,6 +143,7 @@ CUDA_VISIBLE_DEVICES="${EVAL_GPU}" \
   --host 127.0.0.1 --port "${EVAL_PORT}" \
   --served-model-name "${SERVED_NAME}" \
   --tensor-parallel-size 1 \
+  --data-parallel-size "${EVAL_DATA_PARALLEL_SIZE:-1}" \
   --gpu-memory-utilization 0.85 \
   --max-model-len "${MAX_LEN}" \
   --trust-remote-code \
@@ -150,9 +164,9 @@ fi
 
 echo "[sftrl-bench] waiting for endpoints..."
 for i in $(seq 1 180); do
-  ev_ok=$(curl -s --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 && echo 1 || echo 0)
+  ev_ok=$(curl -fs --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 && echo 1 || echo 0)
   if [[ "${JUDGE_ENABLED}" == "1" ]]; then
-    jd_ok=$(curl -s --max-time 5 "http://127.0.0.1:${JUDGE_PORT}/v1/models" >/dev/null 2>&1 && echo 1 || echo 0)
+    jd_ok=$(curl -fs --max-time 5 "http://127.0.0.1:${JUDGE_PORT}/v1/models" >/dev/null 2>&1 && echo 1 || echo 0)
   else
     jd_ok=1
   fi
@@ -165,9 +179,9 @@ for i in $(seq 1 180); do
   fi
   sleep 5
 done
-curl -s --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 || { echo "FATAL: eval server not ready"; exit 1; }
+curl -fs --max-time 5 "http://127.0.0.1:${EVAL_PORT}/v1/models" >/dev/null 2>&1 || { echo "FATAL: eval server not ready"; exit 1; }
 if [[ "${JUDGE_ENABLED}" == "1" ]]; then
-  curl -s --max-time 5 "http://127.0.0.1:${JUDGE_PORT}/v1/models" >/dev/null 2>&1 || { echo "FATAL: judge server not ready"; exit 1; }
+  curl -fs --max-time 5 "http://127.0.0.1:${JUDGE_PORT}/v1/models" >/dev/null 2>&1 || { echo "FATAL: judge server not ready"; exit 1; }
 fi
 
 export VISION_OPD_CHECKPOINT="${SFT_RL_MODEL_HF}"
@@ -175,8 +189,6 @@ export VISION_OPD_SERVED_MODEL="${SERVED_NAME}"
 export VISION_OPD_API_BASE="http://127.0.0.1:${EVAL_PORT}/v1"
 export PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}"
 
-BENCH1="${SFT_RL_BENCHMARKS-gqa,dynamath,viewspatial,mmmu_pro,remi}"
-BENCH2="${SFT_RL_JUDGE_BENCHMARKS-mmbench}"
 KEEP_GOING_ARGS=()
 if [[ "${SFT_RL_KEEP_GOING:-0}" == "1" ]]; then
   KEEP_GOING_ARGS=(--keep-going)
@@ -255,6 +267,23 @@ if [[ -d "${OUT_ROOT}/${RUN_NAME}_judged" ]]; then
   echo "[sftrl-bench] resuming judged from ${OUT_ROOT}/${RUN_NAME}_judged"
 fi
 
+JUDGED_COMMAND=()
+if [[ -n "${BENCH2}" ]]; then
+  export JUDGE_API_KEY="EMPTY" JUDGE_API_URL JUDGE_MODEL="${JUDGE_NAME}"
+  JUDGED_COMMAND=(
+    "${PY}" -m dual_track_opd.eval.benchmark_suite
+    --config "${SFT_RL_EVAL_CONFIG}"
+    --benchmarks "${BENCH2}" --judge-policy score
+    --run-name "${RUN_NAME}_judged"
+    "${LIMIT_ARGS[@]}" "${RESUME2[@]}" --execute "${KEEP_GOING_ARGS[@]}"
+  )
+  if [[ "${SFT_RL_PARALLEL_GROUPS:-0}" == "1" && -n "${BENCH1}" ]]; then
+    echo "== running judged benchmarks (${BENCH2}) alongside rule-based benchmarks =="
+    setsid "${JUDGED_COMMAND[@]}" &
+    JUDGED_EVAL_PID=$!
+  fi
+fi
+
 echo "== [1/2] rule-based benchmarks (no judge) =="
 if [[ -n "${BENCH1}" ]]; then
   "${PY}" -m dual_track_opd.eval.benchmark_suite \
@@ -279,22 +308,22 @@ if [[ ",${BENCH1}," == *",mv_math,"* ]]; then
   fi
 fi
 
-if [[ -n "${BENCH2}" ]]; then
-  export JUDGE_API_KEY="EMPTY"
-  export JUDGE_API_URL="${JUDGE_API_URL}"
-  export JUDGE_MODEL="${JUDGE_NAME}"
-  "${PY}" -m dual_track_opd.eval.benchmark_suite \
-    --config "${SFT_RL_EVAL_CONFIG}" \
-    --benchmarks "${BENCH2}" \
-    --judge-policy score \
-    --run-name "${RUN_NAME}_judged" \
-    "${LIMIT_ARGS[@]}" \
-    "${RESUME2[@]}" \
-    --execute \
-    "${KEEP_GOING_ARGS[@]}"
+if [[ -n "${JUDGED_EVAL_PID:-}" ]]; then
+  judged_rc=0
+  wait "${JUDGED_EVAL_PID}" || judged_rc=$?
+  JUDGED_EVAL_PID=""
+  [[ "${judged_rc}" == "0" ]] || exit "${judged_rc}"
+elif [[ "${#JUDGED_COMMAND[@]}" -ne 0 ]]; then
+  "${JUDGED_COMMAND[@]}"
 fi
 
 echo "== summaries =="
+if [[ "${EVAL_CAPTURE_SERVER_METRICS:-0}" == "1" ]]; then
+  curl -fs --max-time 10 "http://127.0.0.1:${EVAL_PORT}/metrics" > "${EVAL_LOG}.metrics"
+  if [[ "${JUDGE_ENABLED}" == "1" ]]; then
+    curl -fs --max-time 10 "http://127.0.0.1:${JUDGE_PORT}/metrics" > "${JUDGE_LOG}.metrics"
+  fi
+fi
 [[ -d "${OUT_ROOT}/${RUN_NAME}_nojudge" ]] && "${PY}" -m dual_track_opd.eval.project_summary "${OUT_ROOT}/${RUN_NAME}_nojudge" || true
 [[ -d "${OUT_ROOT}/${RUN_NAME}_judged" ]] && "${PY}" -m dual_track_opd.eval.project_summary "${OUT_ROOT}/${RUN_NAME}_judged" || true
 echo "== DONE. Raw outputs: ${OUT_ROOT}/${RUN_NAME}_nojudge, ${OUT_ROOT}/${RUN_NAME}_judged =="

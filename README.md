@@ -73,9 +73,10 @@ The evaluation runtime also requires a pinned `lmms-eval` checkout. See
 
 | Protocol | Use case | Entry point |
 |---|---|---|
-| B6-mixed avg@4 | v2 GQA/DynaMath/ViewSpatial/MMMU-Pro + v1 ReMI/MMBench, four sampled generations | `scripts/eval/run_pinned_eval.sh --protocol b6-mixed` |
+| Midterm B6-mixed avg@4 | MMMU-Pro, MMBench, ReMI, MathVerse, GQA, ScienceQA, MindCube; four sampled generations | `scripts/eval/run_pinned_eval.sh --protocol b6-mixed` |
 | Project15 avg@4 | 15-task v1/offline suite, four sampled generations | `scripts/eval/run_pinned_eval.sh --protocol project15` |
-| Project15 complement avg@4 | Run only the nine Project15 tasks not covered by B6-mixed; use after a matching B6-mixed run to avoid duplicate generation | `scripts/eval/run_pinned_eval.sh --protocol project15-complement` |
+| Project15 complement avg@4 | Run the six Project15 tasks not covered by midterm B6: VQAv2, MV-MATH, MMSI-Bench, BLINK, MathVista, MMVet | `scripts/eval/run_pinned_eval.sh --protocol project15-complement` |
+| Project15 extension avg@4 | MMSI-Bench, BLINK, MV-MATH, MathVista and MMVet in Think mode | `scripts/eval/run_pinned_eval.sh --protocol project15-extension` |
 | ReMI strict | Full 2,600-row denominator, task-aware extraction | `scripts/sft_rl/remi_reeval.py --mode exact` |
 | MV-MATH strict | Completed-answer gate over judge sidecar | `python -m dual_track_opd.eval.score_mv_math --mode strict` |
 
@@ -83,19 +84,24 @@ Use `scripts/eval/run_pinned_eval.sh` as the only user-facing evaluation
 entrypoint. The underlying v1/v2 runners remain internal implementation
 details.
 
-Both canonical protocols use `repeat_count=4` and `sampling_temperature=1.0`.
+Sync forks from upstream `main` to receive the shared agent rules and runner.
+The canonical entrypoint defaults to seven-task B6 in Think mode. Agents in a
+separate training repository can use the same runner by setting `HW_EVAL_ROOT`
+to a synced HWEval checkout and `EVAL_CKPT` to the exported checkpoint. In that
+repository's `AGENTS.md`, direct evaluation requests to this checkout's
+`AGENTS.md` and evaluation skill. [Agent instructions](AGENTS.md)
+
+The canonical protocol runners use `repeat_count=4` and `sampling_temperature=1.0`.
 The reported primary value is the mean of four independent repeat metrics. This
 is an engineering avg@4 protocol, not pass@4.
 
-B6-mixed runs the v2 stage on two GPUs by default. It launches two vLLM eval
-servers: GQA+DynaMath on `EVAL_GPU` and ViewSpatial+MMMU-Pro on
-`EVAL_JUDGE_GPU`; after both shards finish, their outputs are merged into the
-canonical run directory and the judge stage begins. Set `EVAL_V2_PARALLEL=0`
-to preserve the historical one-server behavior. When think and no-think runs
-share a four-GPU instance, assign each mode two GPUs and distinct port pairs.
+On an eight-GPU node, B6-mixed uses eight vLLM generation replicas for v2
+and seven generation replicas plus one judge GPU for v1. Select an allocated
+subset with `EVAL_GPU_IDS` when sharing a node. Give each simultaneous run
+distinct devices and service ports. [GPU profiles](docs/pinned_eval_protocols_20260916.md#single-node-gpu-profiles)
 
-`project15-complement` is an explicit compute-saving protocol. It runs the nine
-Project15 tasks that are not in B6-mixed. Use the same checkpoint and protocol
+`project15-complement` is an explicit compute-saving protocol. It runs the six
+Project15 tasks that are not in midterm B6-mixed. Use the same checkpoint and protocol
 generation as the existing B6-mixed run, then combine the two result sets in a
 report. It does not silently import or rewrite an old B6 run; the user must
 select the matching B6 run and keep task-version/scoring labels explicit.
@@ -106,15 +112,14 @@ comparison arms as B6. For compute reuse, pair a B6 mode-specific run with
 Project15 run name. `auto` remains the historical native-prompt protocol and
 must not be mixed with explicit think/no-think comparisons.
 
-### Optional B6 thinking prompt
+### Prompt modes
 
-The B6 adapter supports three modes without changing the upstream scorers or
-avg@4 aggregation:
+The B6 adapter supports three prompt modes with the same avg@4 aggregation.
 
 | Mode | Prompt |
 |---|---|
-| `auto` (default) | Native benchmark prompts; reasoning may occur naturally. |
-| `think` | Open-MOPD training instruction and assistant `<think>\n` prefill. |
+| `auto` | Native benchmark prompts. |
+| `think` (formal B6 and B15 default) | Open-MOPD training instruction and assistant `<think>\n` prefill. |
 | `no-think` | Explicit direct-answer instruction, no thinking prefill. |
 
 Output budgets are identical in all three modes and come from the benchmark
@@ -122,8 +127,10 @@ configuration, with no Think-specific override:
 
 | Benchmarks | `max_new_tokens` |
 |---|---:|
-| MMMU-Pro, DynaMath, ReMI | **16384** |
-| MMBench, ViewSpatial, GQA | **8192** |
+| MMMU-Pro, ReMI | **16384** |
+| MMBench, GQA | **8192** |
+| MathVerse | **4096** |
+| ScienceQA, MindCube | **1024** |
 
 The OpenAI adapter preserves these values in the actual API payload after the
 pinned lmms backend's historical 4096-token clamp, including in `auto` mode.
@@ -131,11 +138,12 @@ The total server context remains 65536 tokens, including image/prompt tokens.
 
 With the environment and asset paths configured as described in
 [environment/KEY_VERSIONS.md](environment/KEY_VERSIONS.md), select a mode through
-the canonical entrypoint:
+the canonical entrypoint. New midterm B6 and Project15 extension runs default
+to `think`:
 
 ```bash
 EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_model_think_avg4 \
-  bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode think
+  bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed
 ```
 
 `EVAL_THINK_MODE` (or `SFT_RL_THINK_MODE`) provides the same selection when no
@@ -145,7 +153,7 @@ Use new run names for the shared budgets; do not resume old single-generation
 or differently budgeted outputs. Manifests record resolved budgets and replay
 rows record generation settings; resume rejects mismatches or missing settings.
 
-Think requests use this exact system instruction on all six benchmarks:
+Think requests use this exact system instruction on all seven benchmarks:
 
 ```text
 Explain your reasoning inside <think>...</think>, then give the final answer inside <answer>...</answer>. Any request in the question for a short or direct response applies to the final answer only. Keep the reasoning proportional to the question; simple questions need only brief reasoning.
@@ -155,7 +163,8 @@ DynaMath additionally requests `Put the final mathematical result in \boxed{}
 inside the answer section.` Known direct-answer task footers are adjusted to
 apply to the final answer only. Each explicit mode generates a separate server
 chat template, verifies its rendered prompt before evaluation, and records the
-prompt protocol for safe resume. Project15 retains native prompts (`auto`).
+prompt protocol for safe resume. Use `--think-mode auto` to reproduce a
+historical native-prompt run.
 
 Detailed protocol rules are in [docs/remi_mv_math_protocol_20260913.md](docs/remi_mv_math_protocol_20260913.md)
 and [docs/eval_protocol_v2_20260904.md](docs/eval_protocol_v2_20260904.md).

@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Art_Style/val-*.parquet
+task: blink_art_style_offline
+include: _default_template_yaml

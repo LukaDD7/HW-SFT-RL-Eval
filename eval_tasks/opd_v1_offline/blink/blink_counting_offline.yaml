@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Counting/val-*.parquet
+task: blink_counting_offline
+include: _default_template_yaml

@@ -58,6 +58,19 @@ def test_cuda_toolchain_passes_with_nvcc(tmp_path: Path) -> None:
     validate_cuda_toolchain(toolchain)
 
 
+def make_b6_offline_data(repo: Path, selected: str | None = None) -> None:
+    for name, relative, filename in (
+        ("ScienceQA", "ScienceQA-IMG/data", "test-00000-of-00001.parquet"),
+        ("MindCube", "MindCube_lmmseval/full", "combined-00000-of-00096.parquet"),
+        ("MMBench", "MMBench/data", "validation-00000-of-00001.parquet"),
+        ("MathVerse", "MathVerse", "testmini.parquet"),
+    ):
+        if selected is None or selected == name:
+            data = repo / "assets/datasets" / relative
+            data.mkdir(parents=True, exist_ok=True)
+            (data / filename).write_bytes(b"parquet")
+
+
 def test_b6_requires_remi_replay_and_parquet(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -76,6 +89,10 @@ def test_b6_requires_remi_replay_and_parquet(tmp_path: Path) -> None:
         validate_protocol_assets(repo, protocol="b6-mixed", dataset_root=dataset_root)
 
     (dataset_root / "ReMI" / "test.parquet").write_bytes(b"parquet")
+    for name in ("ScienceQA", "MindCube", "MMBench", "MathVerse"):
+        with pytest.raises(FileNotFoundError, match=f"{name} offline parquet"):
+            validate_protocol_assets(repo, protocol="b6-mixed", dataset_root=dataset_root)
+        make_b6_offline_data(repo, name)
     validate_protocol_assets(repo, protocol="b6-mixed", dataset_root=dataset_root)
 
 
@@ -94,6 +111,7 @@ def test_project15_requires_remi_and_mv_math_assets(tmp_path: Path) -> None:
     remi.parent.mkdir(parents=True)
     remi.write_text("{}", encoding="utf-8")
     (dataset_root / "ReMI" / "test.parquet").write_bytes(b"parquet")
+    make_b6_offline_data(repo)
     with pytest.raises(FileNotFoundError, match="MV-MATH replay source not found"):
         validate_protocol_assets(repo, protocol="project15", dataset_root=dataset_root)
 
@@ -172,3 +190,32 @@ def test_canonical_entrypoint_allows_project15_think_modes() -> None:
     source = script.read_text(encoding="utf-8")
     assert "The Think adapter currently supports --protocol b6-mixed only" not in source
     assert "B6 and Project15 support think/no-think" in source
+
+
+def test_project15_extension_requires_exact_offline_assets_without_b6_or_vqa(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    dataset_root = tmp_path / "datasets"
+    dataset_root.mkdir()
+    with pytest.raises(FileNotFoundError, match="MV-MATH replay source not found"):
+        validate_protocol_assets(repo, protocol="project15-extension", dataset_root=dataset_root)
+    replay = repo.joinpath(MV_MATH_REPLAY)
+    replay.parent.mkdir(parents=True)
+    replay.write_text("{}", encoding="utf-8")
+    metadata = dataset_root.joinpath(MV_MATH_METADATA)
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text("[]", encoding="utf-8")
+    for name, relative, filename in (
+        ("MMSI-Bench", "MMSI-Bench", "MMSI_Bench.parquet"),
+        ("BLINK", "BLINK/Art_Style", "val-00000-of-00001.parquet"),
+        ("MathVista", "MathVista/data", "testmini-00000-of-00001.parquet"),
+        ("MMVet", "MMVet/data", "test-00000-of-00001.parquet"),
+    ):
+        with pytest.raises(FileNotFoundError, match=f"{name} offline parquet"):
+            validate_protocol_assets(repo, protocol="project15-extension", dataset_root=dataset_root)
+        path = repo / "assets/datasets" / relative / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"parquet")
+    validate_protocol_assets(repo, protocol="project15-extension", dataset_root=dataset_root)
+    assert not (repo / "assets/datasets/VQA").exists()
+    assert not (repo / "assets/datasets/ReMI").exists()

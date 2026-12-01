@@ -1,0 +1,20 @@
+group: blink_offline
+task:
+  - blink_art_style_offline
+  - blink_counting_offline
+  - blink_forensic_detection_offline
+  - blink_functional_correspondence_offline
+  - blink_iq_test_offline
+  - blink_jigsaw_offline
+  - blink_multi_view_reasoning_offline
+  - blink_object_localization_offline
+  - blink_relative_depth_offline
+  - blink_relative_reflectance_offline
+  - blink_semantic_correspondence_offline
+  - blink_spatial_relation_offline
+  - blink_visual_correspondence_offline
+  - blink_visual_similarity_offline
+aggregate_metric_list:
+  - metric: blink_acc
+    aggregation: mean
+    weight_by_size: false

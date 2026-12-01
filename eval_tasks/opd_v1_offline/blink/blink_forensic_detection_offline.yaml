@@ -1,0 +1,5 @@
+dataset_kwargs:
+  data_files:
+    test: assets/datasets/BLINK/Forensic_Detection/val-*.parquet
+task: blink_forensic_detection_offline
+include: _default_template_yaml

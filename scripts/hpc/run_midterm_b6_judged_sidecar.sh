@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HW_EVAL_ROOT="${HW_EVAL_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)}"
+LZY_ROOT="/inspire/hdd/global_user/mengweicheng-240108120092/lzy"
+EVAL_OUT="${EVAL_OUT:-${LZY_ROOT}/eval_runs/midterm-matched-grpo-20261125}"
+HW_EVAL_ENV="${HW_EVAL_ENV:-${LZY_ROOT}/envs/vision-opd-cu128}"
+CONTROL_PYTHON="${CONTROL_PYTHON:-${HW_EVAL_ENV}/bin/python}"
+
+export HW_EVAL_ROOT HW_EVAL_ENV SFT_RL_EVAL_ENV="$HW_EVAL_ENV"
+export EVAL_CUDA_TOOLCHAIN="${EVAL_CUDA_TOOLCHAIN:-${LZY_ROOT}/envs/cuda128-toolchain}"
+export SFT_RL_CUDA_TOOLCHAIN="$EVAL_CUDA_TOOLCHAIN"
+export DTOPD_DATASET_ROOT="${DTOPD_DATASET_ROOT:-${LZY_ROOT}/dataset}"
+export EVAL_HF_CACHE="${EVAL_HF_CACHE:-${LZY_ROOT}/.cache/huggingface}"
+export HF_HOME="${HF_HOME:-${EVAL_HF_CACHE}}"
+export SFT_RL_HF_CACHE="$EVAL_HF_CACHE"
+export SFT_RL_JUDGE_HF="${SFT_RL_JUDGE_HF:-${LZY_ROOT}/models/Qwen3-VL-32B-Instruct}"
+export EVAL_GPU="${EVAL_GPU:-3}" EVAL_JUDGE_GPU="${EVAL_JUDGE_GPU:-4}"
+export EVAL_PORT="${EVAL_PORT:-8003}" EVAL_JUDGE_PORT="${EVAL_JUDGE_PORT:-8004}"
+export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1
+export PYTHONDONTWRITEBYTECODE=1 TOKENIZERS_PARALLELISM=false
+export PYTHONPATH="$HW_EVAL_ROOT/src"
+
+usage() {
+  cat <<'EOF'
+Run MMBench and MathVerse on spare GPUs alongside the active full B6 no-judge job.
+The source checkpoint and follow-up job are bound once; completed results are audited
+and then adopted by the original full job. VQA-v2 is not included.
+
+  bash scripts/hpc/run_midterm_b6_judged_sidecar.sh T1 --execute
+
+Defaults: student GPU3:8003, judge GPU4:8004. The original MindCube job is not stopped.
+The command returns after starting a detached supervisor; this does not mean Eval finished.
+Remove --execute for a non-launching plan. Do not add nohup, &, or disown.
+EOF
+}
+
+die() {
+  echo "ERROR: $*" >&2
+  exit 2
+}
+
+TASK="${1:-}"
+if [[ "$TASK" == "-h" || "$TASK" == "--help" ]]; then
+  usage
+  exit 0
+fi
+[[ "$TASK" == "T1" || "$TASK" == "T5" ]] || { usage; exit 2; }
+shift
+EXECUTE=0
+FOLLOWUP_JOB_DIR=""
+JOB_ID=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --execute) EXECUTE=1; shift ;;
+    --followup-job-dir)
+      [[ $# -ge 2 ]] || die "--followup-job-dir needs a path"
+      FOLLOWUP_JOB_DIR="$2"
+      shift 2
+      ;;
+    --job-id)
+      [[ $# -ge 2 ]] || die "--job-id needs a value"
+      JOB_ID="$2"
+      shift 2
+      ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "Unknown argument: $1" ;;
+  esac
+done
+[[ -x "$CONTROL_PYTHON" ]] || die "Evaluation control Python is not executable: $CONTROL_PYTHON"
+
+ARGS=(
+  --task "$TASK" --hw-root "$HW_EVAL_ROOT" --eval-root "$EVAL_OUT" --eval-env "$HW_EVAL_ENV"
+)
+if [[ -n "$FOLLOWUP_JOB_DIR" ]]; then
+  ARGS+=(--followup-job-dir "$FOLLOWUP_JOB_DIR")
+fi
+if [[ -n "$JOB_ID" ]]; then
+  ARGS+=(--job-id "$JOB_ID")
+fi
+if [[ "$EXECUTE" == "1" ]]; then
+  ACTION=launch
+else
+  ACTION=plan
+fi
+exec "$CONTROL_PYTHON" -m dual_track_opd.eval.midterm_b6_judged_sidecar "$ACTION" "${ARGS[@]}"
