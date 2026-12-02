@@ -7,7 +7,7 @@ from functools import lru_cache
 SCORE = r"(?:0(?:\.[0-9])?|1(?:\.0)?)"
 
 
-def install(task, progress=None):
+def install(task):
     client = task.server.client.with_options(max_retries=0)
 
     @lru_cache(maxsize=1024)
@@ -25,8 +25,6 @@ def install(task, progress=None):
                 )
                 value = (response.choices[0].message.content or "").strip()
                 if re.fullmatch(SCORE, value):
-                    if progress:
-                        progress.touch()
                     return value, response.model
                 last_error = ValueError("MMVet judge returned a value outside its score rubric")
             except Exception as exc:

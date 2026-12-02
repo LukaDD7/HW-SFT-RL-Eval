@@ -226,6 +226,9 @@ def _model_args(
             "num_concurrent": _client_workers(defaults),
             "httpx_trust_env": "false",
         }
+        for key in ("prefix_aware_queue", "adaptive_max_concurrency"):
+            if key in defaults:
+                values[key] = str(defaults[key]).lower()
     elif backend == "async_openai":
         values = {
             "model": defaults["served_model_name"],

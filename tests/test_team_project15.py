@@ -1,4 +1,7 @@
+from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import pytest
@@ -6,10 +9,10 @@ import yaml
 
 from dual_track_opd.eval import team_project15 as team
 from dual_track_opd.eval.answer_extraction import final_answer_text, scienceqa_option
-from dual_track_opd.eval.lmms_thinking import _audited_completion, install_think_scoring
+from dual_track_opd.eval.lmms_thinking import _audited_completion, install_think_scoring, replay_generations
 from dual_track_opd.eval.mmvet_judge import install as install_mmvet_judge
 from dual_track_opd.eval.response_journal import IdentifiedMessages, ResponseJournal, validate_completion
-from dual_track_opd.eval.team_runtime import UtilizationWatch
+from dual_track_opd.eval.parallel_judge import install_parallel_circular_eval, install_parallel_doc_judge
 
 
 def test_frozen_plan_and_nonoverlapping_shards(tmp_path):
@@ -132,19 +135,124 @@ def test_metric_coverage_and_receipt_verification(tmp_path):
         team.lmms_evidence(job, tmp_path, journal_path, 43, 65536)
 
 
-def test_utilization_watch_signals_before_recycle():
-    watch = UtilizationWatch()
-    assert watch.poll(0, 5, 0) is None
-    assert watch.poll(15 * 60, 9, 0) == "warn"
-    assert watch.poll(20 * 60, 7, 1) is None
-    assert watch.poll(50 * 60, 3, 1) == "pause"
-    assert watch.poll(51 * 60, 10, 1) is None
-    for minutes in range(52, 142):
-        assert watch.poll(minutes * 60, 5, minutes) is None
-    assert watch.poll(142 * 60, 5, 142) == "pause"
+def test_stage_uses_all_gpus_and_swaps_services(tmp_path, monkeypatch):
+    protocol = yaml.safe_load(team.PROTOCOL_FILE.read_text())
+    jobs = [job for job in team.plan(protocol, workers=128, assets=tmp_path, smoke=True) if job.stage == "b6"]
+    completed_generation = next(job for job in jobs if job.name == "mmbench")
+    directory = completed_generation.directory(tmp_path)
+    directory.mkdir(parents=True)
+    team.save(directory / "generated.json", {"identity": "test", "rows": completed_generation.rows,
+                                              "offset": None, "benchmark": "mmbench", "files": []})
+    devices = list(map(str, range(8)))
+    started = []
+    scored = []
+    active = []
+
+    @contextmanager
+    def process(command, log, *, env, cwd):
+        assert not active
+        assert env["CUDA_VISIBLE_DEVICES"] == ",".join(devices)
+        alias = command[command.index("--served-model-name") + 1]
+        replicas = int(command[command.index("--data-parallel-size") + 1])
+        tp = int(command[command.index("--tensor-parallel-size") + 1])
+        assert replicas * tp == 8
+        active.append(alias)
+        started.append((alias, replicas))
+        yield object()
+        active.pop()
+
+    def evaluate(job, *args, phase):
+        assert active == ["judge" if phase == "judge" else team.MODEL_ALIAS]
+        scored.append((job.name, phase))
+        return job.name
+
+    monkeypatch.setattr(team, "process", process)
+    monkeypatch.setattr(team, "wait_for_server", lambda *args, **kwargs: None)
+    monkeypatch.setattr(team, "verify_server_template", lambda *args: {})
+    monkeypatch.setattr(team, "evaluate", evaluate)
+    with team.socket.socket() as target, team.socket.socket() as judge:
+        target.bind(("127.0.0.1", 0))
+        judge.bind(("127.0.0.1", 0))
+        target_port, judge_port = target.getsockname()[1], judge.getsockname()[1]
+    receipts = {}
+    team.run_stage(jobs, root=tmp_path, cwd=tmp_path, env={}, checkpoint=Path("target"), judge_model=Path("judge"),
+                   template=Path("template"), devices=devices, target_tp=1, judge_tp=2, target_port=target_port,
+                   judge_port=judge_port, context=65536, judge_alias="judge", identity="test", stop=Event(),
+                   event=lambda *args, **kwargs: None, receipts=receipts)
+    assert started == [(team.MODEL_ALIAS, 8), ("judge", 4)]
+    assert ("mmbench", "generate") not in scored
+    assert ("mathverse", "generate") in scored
+    assert set(scored[-2:]) == {("mmbench", "judge"), ("mathverse", "judge")}
+    assert receipts == {(job.name, job.offset): job.name for job in jobs}
 
 
-def test_mmvet_malformed_judge_reply_stops_after_three_attempts(tmp_path):
+def test_journal_replay_preserves_token_counts_and_requires_a_matching_request(tmp_path):
+    pytest.importorskip("lmms_eval")
+    sample = ("task", "test", 2, 0)
+    request = SimpleNamespace(args=("", None, {"max_new_tokens": 16}, 2, "task", "test"), idx=0)
+    with ResponseJournal(tmp_path / "responses.jsonl") as journal:
+        with pytest.raises(ValueError, match="Missing audited generation"):
+            replay_generations([request], journal, 43)
+        response = {"choices": [{"message": {"content": "raw reasoning and answer"}}],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 6,
+                              "completion_tokens_details": {"reasoning_tokens": 4}}}
+        journal.save(sample, response, seed=43, budget=16)
+        result, = replay_generations([request], journal, 43)
+        assert result.text == "raw reasoning and answer"
+        assert (result.token_counts.input_tokens, result.token_counts.output_tokens,
+                result.token_counts.reasoning_tokens) == (8, 6, 4)
+        with pytest.raises(ValueError, match="Cached request parameters changed"):
+            replay_generations([request], journal, 44)
+
+
+def test_doc_judge_keeps_native_results_and_runs_concurrently():
+    pytest.importorskip("lmms_eval")
+    barrier = Barrier(2, timeout=5)
+
+    class Task:
+        config = SimpleNamespace(task="mathverse_testmini", repeats=1, reasoning_tags=None)
+        eval_docs_no_media = [{"sample_index": "first"}, {"sample_index": "second"}]
+        instances = [SimpleNamespace(doc_id=i) for i in range(2)]
+
+        def apply_filters(self):
+            for request, answer in zip(self.instances, ["A", "B"]):
+                request.filtered_resps = {"none": f"<think>reasoning</think> {answer}"}
+
+        def process_results(self, doc, results):
+            barrier.wait()
+            return {"native": f"{doc['sample_index']}:{results[0]}"}
+
+    install_parallel_doc_judge(Task, 2)
+    task = Task()
+    task.apply_filters()
+    for doc, answer in zip(task.eval_docs_no_media, ["A", "B"]):
+        assert task.process_results(doc, [answer]) == {"native": f"{doc['sample_index']}:{answer}"}
+
+
+def test_circular_judge_runs_complete_rotation_groups_concurrently():
+    pd = pytest.importorskip("pandas")
+    barrier = Barrier(2, timeout=5)
+
+    class Evaluator:
+        def eval_sub_data(self, rows, answers):
+            barrier.wait()
+            assert len(rows) == 2
+            return int(all(row.prediction == answers[row.index] for row in rows.itertuples(index=False)))
+
+        def eval_result(self, results, method):
+            assert method == "openai"
+            data = pd.DataFrame(results).sort_values("index")
+            answers = dict(zip(data["index"], data["answer"]))
+            return [self.eval_sub_data(rows, answers) for _, rows in data.groupby(data["index"] % 1_000_000)]
+
+    evaluator = Evaluator()
+    install_parallel_circular_eval(evaluator, 2)
+    rows = [dict(index=i, prediction=guess, answer="A")
+            for i, guess in [(2_000_001, "A"), (1, "A"), (2, "A"), (1_000_002, "B")]]
+    assert evaluator.eval_result(rows, "openai") == [1, 0]
+
+
+def test_mmvet_malformed_judge_reply_stops_after_three_attempts():
     requests = []
 
     class Client:
@@ -160,7 +268,7 @@ def test_mmvet_malformed_judge_reply_stops_after_three_attempts(tmp_path):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="perhaps"))])
 
     task = SimpleNamespace(server=SimpleNamespace(client=Client()), MODEL_VERSION="judge")
-    install_mmvet_judge(task, tmp_path / "judge-progress")
+    install_mmvet_judge(task)
     with pytest.raises(RuntimeError, match="after three attempts"):
         task.get_chat_response("score this")
     assert len(requests) == 3

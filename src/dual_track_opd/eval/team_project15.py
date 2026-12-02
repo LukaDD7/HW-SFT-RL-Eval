@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import fcntl
 import hashlib
@@ -20,17 +19,18 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Event, Lock
 
 import yaml
 
 from .answer_extraction import extract_answer_tag, final_answer_text
 from .benchmark_suite import BenchmarkSpec, SuiteConfig, build_command, load_suite, validate_checkpoint_identity
 from .gpu_resources import resolve_gpu_ids
+from .parallel_judge import REASONING_TAGS
 from .project_summary import _result_jsons, _summarize_lmms
 from .response_journal import ResponseJournal, validate_completion
 from .runtime_preflight import validate_cuda_toolchain, validate_protocol_assets
-from .team_runtime import PauseEvaluation, monitor, process, visible_h200, wait_for_server
+from .team_runtime import PauseEvaluation, process, visible_h200, wait_for_server
 from .thinking_adapter import (
     TEAM_PROTOCOL_ENV, apply_environment, build_chat_template, load_chat_template, protocol_record,
     render_probe, verify_server_template,
@@ -85,6 +85,7 @@ def plan(protocol, *, workers, assets, smoke=False):
             source = suites[task["suite"]]
             defaults = dict(source.defaults, seed=protocol["seed"], repeat_count=protocol["repeat_count"],
                             sampling_temperature=protocol["temperature"], workers=workers,
+                            prefix_aware_queue=False, adaptive_max_concurrency=workers,
                             served_model_name=MODEL_ALIAS, api_key="EMPTY", dataset_root=str(assets / "datasets"),
                             prior_raw_root=str(assets / "remi_replay/raw_responses"),
                             include_task_path=str(REPO / "eval_tasks" / (
@@ -135,8 +136,8 @@ def fingerprint(checkpoint):
     return {"path": str(checkpoint), "files": [stamp(file) for file in files]}
 
 
-def load_receipt(directory, identity, job):
-    receipt = directory / "result.json"
+def load_receipt(directory, identity, job, *, filename="result.json"):
+    receipt = directory / filename
     if not receipt.is_file():
         return None
     row = read(receipt)
@@ -146,12 +147,12 @@ def load_receipt(directory, identity, job):
     return row
 
 
-def lmms_evidence(job, directory, journal_path, seed, context):
+def lmms_evidence(job, directory, journal_path, seed, context, *, predict_only=False):
     results = _result_jsons(directory / "lmms" / job.name, 1)
     if len(results) != 1:
         raise RuntimeError(f"Expected one metric file for {job.name}, got {len(results)}. See {directory / 'eval.log'}")
     result = results[0]
-    if job.spec.judge_required:
+    if job.spec.judge_required and not predict_only:
         failed_judge = ("Judge evaluation failed:", "Error in matching answer", "GPT API failed to answer.",
                         "Server evaluation failed:", "Error in extracting answer for problem")
         with (directory / "eval.log").open(encoding="utf-8") as logs:
@@ -200,16 +201,18 @@ def lmms_evidence(job, directory, journal_path, seed, context):
                 hits_cap += reply["usage"]["completion_tokens"] == budget
                 missing_final += not bool(final_answer_text(content))
                 missing_tag += not bool(extract_answer_tag(content, complete=True))
-                if job.name == "mathvista":
+                if job.name == "mathvista" and not predict_only:
                     vista_correct += bool(row["llm_as_judge_eval"]["true_false"])
             # The pinned backend reports the full split length in n-samples for offset shards.
             wanted = job.rows if job.offset is not None else counts["effective" if job.limit else "original"]
             if len(ids) != wanted or (job.offset is not None and ids != set(range(job.offset, job.offset + wanted))):
                 raise ValueError(f"Unexpected document coverage in {raw}")
-            if job.name == "mathvista":
+            if job.name == "mathvista" and not predict_only:
                 vista_scores.append(round(100 * vista_correct / wanted, 2))
     if (not job.limit and len(expected) != job.rows) or not expected or expected != index.keys():
         raise ValueError(f"Recorded and scored requests differ for {job.name}: {len(expected)}/{len(index)}")
+    if predict_only:
+        return dict(completed=len(expected), files=[stamp(path) for path in paths])
     # The evaluator encodes some zero-valued MathVista scores as null. Recover
     # all prompt scores from the per-sample verdicts before taking their mean.
     value = math.fsum(vista_scores) / len(vista_scores) if vista_scores else _summarize_lmms(directory, job.spec, 1)[0]
@@ -231,10 +234,11 @@ def begin_command(command, env, cwd, log, stop):
             raise RuntimeError(f"Process exited {child.returncode}. See {log}")
 
 
-def replay_evidence(job, directory, command, env, cwd, judge, judge_alias, stop):
+def replay_evidence(job, directory, command, env, cwd, judge, judge_alias, stop, *, phase):
     name = job.name
     raw = directory / "replay" / f"{name}.jsonl"
-    begin_command(command, env, cwd, directory / "generation.log", stop)
+    if phase != "judge":
+        begin_command(command, env, cwd, directory / "generation.log", stop)
     rows = list(json_rows(raw))
     seed = job.suite.defaults["seed"]
     budget = job.spec.max_new_tokens
@@ -245,6 +249,8 @@ def replay_evidence(job, directory, command, env, cwd, judge, judge_alias, stop)
     for row in rows:
         validate_completion(row["prediction"], row["finish_reason"], row["usage"], budget,
                             int(env["HW_EVAL_CONTEXT_LENGTH"]))
+    if phase == "generate":
+        return dict(completed=len(rows), files=[stamp(raw)])
     files = [raw]
     extra = {}
     if name == "remi":
@@ -263,7 +269,7 @@ def replay_evidence(job, directory, command, env, cwd, judge, judge_alias, stop)
         score = [sys.executable, "-m", "dual_track_opd.eval.score_mv_math", "--replay-jsonl", str(raw),
                  "--metadata-json", str(metadata), "--judge-model", judge_alias, "--judge-sidecar", str(sidecar)]
         begin_command(score + ["--mode", "official", "--judge-url", judge, "--judge-key", "EMPTY",
-                               "--workers", "16", "--timeout", "120", "--resume", "--output-json", str(official)],
+                               "--workers", env.get("HW_EVAL_JUDGE_CONCURRENCY", "64"), "--timeout", "120", "--resume", "--output-json", str(official)],
                       env, cwd, directory / "judging.log", stop)
         begin_command(score + ["--mode", "strict", "--output-json", str(source)],
                       env, cwd, directory / "scoring.log", stop)
@@ -284,39 +290,46 @@ def replay_evidence(job, directory, command, env, cwd, judge, judge_alias, stop)
                 files=[stamp(path) for path in [*files, source]], **extra)
 
 
-def evaluate(job, root, cwd, env, identity, checkpoint, base, judge, judge_alias, stop, event):
+def evaluate(job, root, cwd, env, identity, checkpoint, base, judge, judge_alias, stop, event, *, phase="full"):
     directory = job.directory(root)
     directory.mkdir(parents=True, exist_ok=True)
-    event("shard_running", benchmark=job.name, offset=job.offset)
+    event("shard_running", benchmark=job.name, offset=job.offset, phase=phase)
     if job.spec.runner == "lmms_eval":
         output = Path(tempfile.mkdtemp(prefix="attempt-", dir=directory))
     else:
         output = directory
     command = build_command(job.spec, suite=job.suite, run_dir=output, python=sys.executable,
                             inference_backend="openai", checkpoint=str(checkpoint), api_base=base,
-                            limit=job.limit, judge_policy="score")
+                            limit=job.limit, judge_policy="predict" if phase == "generate" else "score")
     if job.spec.runner == "lmms_eval":
         cache = command.index("--use_cache")
         del command[cache:cache + 2]
         if job.offset is not None:
             command.extend(["--offset", str(job.offset)])
+        if phase == "judge":
+            command.extend(["--reasoning_tags", REASONING_TAGS])
         journal = directory / "responses.jsonl"
         child_env = env | {"HW_EVAL_RESPONSE_JOURNAL": str(journal),
                            "HW_EVAL_PROMPT_AUDIT_DIR": str(output / "prompt_previews")}
         if job.spec.judge_required:
             child_env |= {"OPENAI_API_URL": judge + ("/chat/completions" if job.name == "mmbench" else ""),
                           "OPENAI_API_KEY": "EMPTY", "MODEL_VERSION": judge_alias, "API_TYPE": "openai"}
-        if job.name == "mmvet":
+        if phase == "judge":
+            child_env["HW_EVAL_JOURNAL_ONLY"] = "1"
+            if job.name == "mmbench":
+                child_env["HW_EVAL_MMBENCH_JUDGE"] = "1"
+        if phase != "generate" and job.name == "mmvet":
             child_env["HW_EVAL_BOUNDED_MMVET"] = "1"
         begin_command(command, child_env, cwd, output / "eval.log", stop)
-        evidence = lmms_evidence(job, output, journal, job.suite.defaults["seed"], int(env["HW_EVAL_CONTEXT_LENGTH"]))
+        evidence = lmms_evidence(job, output, journal, job.suite.defaults["seed"],
+                                 int(env["HW_EVAL_CONTEXT_LENGTH"]), predict_only=phase == "generate")
     else:
-        evidence = replay_evidence(job, output, command, env, cwd, judge, judge_alias, stop)
+        evidence = replay_evidence(job, output, command, env, cwd, judge, judge_alias, stop, phase=phase)
     receipt = dict(identity=identity, benchmark=job.name, stage=job.stage, task=job.spec.task or job.spec.contract_name,
                    rows=job.rows, offset=job.offset, seed=job.suite.defaults["seed"],
                    max_new_tokens=job.spec.max_new_tokens, **evidence)
-    save(directory / "result.json", receipt)
-    event("shard_completed", benchmark=job.name, offset=job.offset, rows=evidence["completed"])
+    save(directory / ("generated.json" if phase == "generate" else "result.json"), receipt)
+    event("shard_completed", benchmark=job.name, offset=job.offset, phase=phase, rows=evidence["completed"])
     return receipt
 
 
@@ -347,51 +360,64 @@ def summarize(jobs, receipts, *, smoke):
 def server(model, port, alias, context, tp, dp, template=None):
     command = [str(Path(sys.executable).with_name("vllm")), "serve", str(model), "--host", "127.0.0.1",
                "--port", str(port), "--served-model-name", alias, "--max-model-len", str(context),
-               "--tensor-parallel-size", str(tp), "--data-parallel-size", str(dp), "--api-server-count", "1",
+               "--tensor-parallel-size", str(tp), "--data-parallel-size", str(dp),
                "--gpu-memory-utilization", "0.85", "--trust-remote-code", "--generation-config", "vllm", "--seed", "43"]
     if template:
         command.extend(["--chat-template", str(template), "--chat-template-content-format", "openai"])
+    command.extend(["--api-server-count", str(min(dp, 2) if template else 1)])
     return command
 
 
-def run_stage(pending, *, root, cwd, env, checkpoint, judge_model, template, devices, target_tp,
+def run_stage(pending, *, root, cwd, env, checkpoint, judge_model, template, devices, target_tp, judge_tp=1,
               target_port, judge_port, context, judge_alias, identity, stop, event, receipts):
-    # One TP group is reserved for the judge so the target can use equal-sized replicas.
-    needs_judge = any(job.needs_judge for job in pending)
-    n_target = len(devices) - target_tp if needs_judge else len(devices)
     base, judge = (f"http://127.0.0.1:{port}/v1" for port in (target_port, judge_port))
-    for port in (target_port, judge_port) if needs_judge else (target_port,):
+    judging = [job for job in pending if job.needs_judge]
+    generating = [job for job in pending if not job.needs_judge or
+                  load_receipt(job.directory(root), identity, job, filename="generated.json") is None]
+    logs = root / "logs"
+    logs.mkdir(exist_ok=True)
+    server_env = env | {"CUDA_VISIBLE_DEVICES": ",".join(devices)}
+
+    def run_phase(phase, jobs, model, port, alias, model_context, tp, url, chat_template=None):
+        if not jobs:
+            return
+        if stop.is_set():
+            raise PauseEvaluation("Evaluation stopped before starting the next inference phase")
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", port))
-    logs = root / "logs"
-    logs.mkdir(exist_ok=True)
-    target_log, judge_log = logs / "target-server.log", logs / "judge-server.log"
-    with contextlib.ExitStack() as stack:
-        serving = [(stack.enter_context(process(
-            server(checkpoint, target_port, MODEL_ALIAS, context, target_tp, n_target // target_tp, template),
-            target_log, env=env | {"CUDA_VISIBLE_DEVICES": ",".join(devices[:n_target])}, cwd=cwd)), base, target_log, MODEL_ALIAS)]
-        if needs_judge:
-            serving.append((stack.enter_context(process(
-                server(judge_model, judge_port, judge_alias, 65536, target_tp, 1), judge_log,
-                env=env | {"CUDA_VISIBLE_DEVICES": ",".join(devices[n_target:])}, cwd=cwd)), judge, judge_log, judge_alias))
-        for child, url, log, alias in serving:
+        dp = len(devices) // tp
+        event("phase_started", stage=jobs[0].stage, phase=phase, shards=len(jobs),
+              gpus=len(devices), tensor_parallel=tp, data_parallel=dp)
+        log = logs / f"{phase}-server.log"
+        command = server(model, port, alias, model_context, tp, dp, chat_template)
+        with process(command, log, env=server_env, cwd=cwd) as child:
             wait_for_server(child, url, log, stop, alias=alias)
-        save(root / "server_prompt_check.json", verify_server_template(checkpoint, "think", base, MODEL_ALIAS))
-        # Interleave work by shard index so generation and judging can overlap.
-        pending.sort(key=lambda job: job.offset or 0)
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            futures = {pool.submit(evaluate, job, root, cwd, env, identity, checkpoint, base, judge,
-                                   judge_alias, stop, event): job for job in pending}
-            try:
-                for future in as_completed(futures):
-                    job = futures[future]
-                    receipts[(job.name, job.offset)] = future.result()
-            except BaseException:
-                stop.set()
-                for future in futures:
-                    future.cancel()
-                raise
+            if phase == "generate":
+                save(root / "server_prompt_check.json", verify_server_template(checkpoint, "think", base, MODEL_ALIAS))
+                jobs = sorted(jobs, key=lambda job: job.rows * job.spec.max_new_tokens, reverse=True)
+            else:
+                jobs = sorted(jobs, key=lambda job: job.rows, reverse=True)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = {
+                    pool.submit(evaluate, job, root, cwd, env, identity, checkpoint, base, judge, judge_alias,
+                                stop, event, phase=phase if job.needs_judge else "full"): job for job in jobs
+                }
+                try:
+                    for future in as_completed(futures):
+                        job = futures[future]
+                        result = future.result()
+                        if phase == "judge" or not job.needs_judge:
+                            receipts[(job.name, job.offset)] = result
+                except BaseException:
+                    stop.set()
+                    for future in futures:
+                        future.cancel()
+                    raise
+        event("phase_completed", stage=jobs[0].stage, phase=phase)
+
+    run_phase("generate", generating, checkpoint, target_port, MODEL_ALIAS, context, target_tp, base, template)
+    run_phase("judge", judging, judge_model, judge_port, judge_alias, 65536, judge_tp, judge)
 
 
 def check_assets(assets, cwd):
@@ -413,7 +439,8 @@ def check_assets(assets, cwd):
 def launcher_env(assets, context):
     env = os.environ.copy()
     for key in ("SFT_RL_MAX_NEW_TOKENS_OVERRIDE", "EVAL_CLIENT_WORKERS", "HW_EVAL_BOUNDED_MMVET",
-                "HW_EVAL_RESPONSE_JOURNAL"):
+                "HW_EVAL_RESPONSE_JOURNAL", "HW_EVAL_JOURNAL_ONLY", "HW_EVAL_JUDGE_CONCURRENCY",
+                "HW_EVAL_MMBENCH_JUDGE"):
         env.pop(key, None)
     cuda = Path(env.get("EVAL_CUDA_TOOLCHAIN", "/usr/local/cuda")).resolve()
     validate_cuda_toolchain(cuda)
@@ -451,7 +478,8 @@ def runtime_versions():
                         "lmms_eval_local_diff_sha256": hashlib.sha256(backend_files).hexdigest()}
 
 
-def identity_record(checkpoint, judge_model, assets, template, protocol, context, smoke, target_tp, runtime):
+def identity_record(checkpoint, judge_model, assets, template, protocol, context, smoke, target_tp, runtime, *,
+                    judge_tp, request_workers, judge_workers):
     hashes = {}
     for directory in (REPO / "src/dual_track_opd/eval", REPO / "configs/eval", REPO / "eval_tasks"):
         for path in sorted(directory.rglob("*")):
@@ -467,7 +495,8 @@ def identity_record(checkpoint, judge_model, assets, template, protocol, context
     return dict(generation=protocol, thinking_protocol=protocol_record("think"), checkpoint=fingerprint(checkpoint),
                 judge_checkpoint=fingerprint(judge_model), assets=dataset, source_hashes=hashes,
                 template_sha256=hashlib.sha256(template.read_bytes()).hexdigest(), context=context,
-                smoke=smoke, target_tp=target_tp, runtime=runtime)
+                smoke=smoke, target_tp=target_tp, runtime=runtime, judge_tp=judge_tp,
+                request_concurrency=request_workers, judge_concurrency=judge_workers)
 
 
 def main():
@@ -477,7 +506,7 @@ def main():
     protocol = yaml.safe_load(PROTOCOL_FILE.read_text())
     assets = Path(os.environ.get("DTOPD_ASSET_ROOT", REPO / "assets")).expanduser().resolve()
     smoke = os.environ.get("EVAL_SMOKE") == "1"
-    workers = int(os.environ.get("EVAL_REQUEST_CONCURRENCY", "64"))
+    workers = int(os.environ.get("EVAL_REQUEST_CONCURRENCY", "128"))
     if workers < 1:
         raise ValueError("EVAL_REQUEST_CONCURRENCY must be positive")
     jobs = plan(protocol, workers=workers, assets=assets, smoke=smoke)
@@ -517,15 +546,19 @@ def run(root, assets, checkpoint, judge_model, protocol, jobs, smoke):
     if context <= max(job.spec.max_new_tokens for job in jobs):
         raise ValueError("EVAL_MAX_LEN must leave context space for benchmark inputs")
     tp = int(os.environ.get("EVAL_TARGET_TP", "1"))
-    if tp not in {1, 2, 4}:
-        raise ValueError("EVAL_TARGET_TP must be 1, 2, or 4")
+    judge_tp = int(os.environ.get("EVAL_JUDGE_TP", "1"))
+    if tp not in {1, 2, 4} or judge_tp not in {1, 2, 4}:
+        raise ValueError("EVAL_TARGET_TP and EVAL_JUDGE_TP must be 1, 2, or 4")
+    judge_workers = int(os.environ.get("EVAL_JUDGE_CONCURRENCY", "64"))
+    if judge_workers < 1:
+        raise ValueError("EVAL_JUDGE_CONCURRENCY must be positive")
     target_port = int(os.environ.get("EVAL_PORT", "8000"))
     judge_port = int(os.environ.get("EVAL_JUDGE_PORT", "8001"))
     if target_port == judge_port:
         raise ValueError("Target and judge must use distinct ports")
     devices = resolve_gpu_ids(os.environ)
     visible_h200(devices)
-    env = launcher_env(assets, context)
+    env = launcher_env(assets, context) | {"HW_EVAL_JUDGE_CONCURRENCY": str(judge_workers)}
     runtime = runtime_versions()
     nvcc = Path(env["CUDA_HOME"]) / "bin/nvcc"
     runtime["nvcc_version"] = subprocess.check_output([str(nvcc), "--version"], text=True, timeout=10).strip()
@@ -534,7 +567,9 @@ def run(root, assets, checkpoint, judge_model, protocol, jobs, smoke):
     if not render_probe(text, [{"role": "user", "content": "What is 2 + 2?"}]).endswith("<think>\n"):
         raise ValueError("The checkpoint template did not render the Think prefill")
     atomic_text(template, text)
-    identity = identity_record(checkpoint, judge_model, assets, template, protocol, context, smoke, tp, runtime)
+    identity = identity_record(checkpoint, judge_model, assets, template, protocol, context, smoke, tp, runtime,
+                               judge_tp=judge_tp, request_workers=jobs[0].suite.defaults["workers"],
+                               judge_workers=judge_workers)
     manifest_path = root / "run_manifest.json"
     if manifest_path.exists() and read(manifest_path)["identity"] != identity:
         raise ValueError("Resume identity changed. Use the original inputs or a new run name")
@@ -552,31 +587,17 @@ def run(root, assets, checkpoint, judge_model, protocol, jobs, smoke):
         row = {"time": datetime.now(timezone.utc).isoformat(), "event": status, **details}
         with write_lock, (root / "pipeline.jsonl").open("a") as stream:
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
-            if status != "gpu_sample":
-                print(json.dumps(row, ensure_ascii=False), flush=True)
-
-    def progress():
-        paths = (job.directory(root) for job in jobs if (job.name, job.offset) not in receipts)
-        last = 0
-        for directory in paths:
-            for path in (directory / "responses.jsonl", directory / "judge-progress", directory / "result.json",
-                         directory / "mv_math_judge.jsonl", directory / "mv_math_judge.partial.jsonl",
-                         *directory.glob("replay/*.jsonl")):
-                with contextlib.suppress(FileNotFoundError):
-                    last = max(last, path.stat().st_mtime_ns)
-        return len(receipts), last
+            print(json.dumps(row, ensure_ascii=False), flush=True)
 
     manifest = {"identity": identity, "identity_sha256": identity_hash, "planned_shards": len(jobs),
                 "benchmark_count": len({job.name for job in jobs})}
     save(manifest_path, manifest | {"status": "running", "completed_shards": len(receipts)})
-    watcher = Thread(target=monitor, args=(devices, stop, progress, event), daemon=True)
-    watcher.start()
     try:
         for stage in protocol["stages"]:
             pending = [job for job in jobs if job.stage == stage and (job.name, job.offset) not in receipts]
             if pending:
                 run_stage(pending, root=root, cwd=cwd, env=env, checkpoint=checkpoint, judge_model=judge_model,
-                          template=template, devices=devices, target_tp=tp, target_port=target_port,
+                          template=template, devices=devices, target_tp=tp, judge_tp=judge_tp, target_port=target_port,
                           judge_port=judge_port, context=context, judge_alias=protocol["judge_alias"],
                           identity=identity_hash, stop=stop, event=event, receipts=receipts)
             event("stage_completed", stage=stage)
@@ -595,9 +616,6 @@ def run(root, assets, checkpoint, judge_model, protocol, jobs, smoke):
         save(manifest_path, manifest | {"status": "paused" if isinstance(exc, PauseEvaluation) else "failed",
                                         "completed_shards": len(receipts), "error": str(exc)})
         raise
-    finally:
-        stop.set()
-        watcher.join(timeout=12)
 
 
 if __name__ == "__main__":

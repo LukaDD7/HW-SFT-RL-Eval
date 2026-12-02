@@ -37,14 +37,18 @@ bash scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43
 
 为命令加 `EVAL_PLAN_ONLY=1` 可列出任务和分片。加 `EVAL_SMOKE=1` 可做小样本联调，结果写入独立的 `_smoke` 目录。正式结果使用完整分母，ReMI 的小样本联调也沿用完整分母，因此仅用于验证链路。
 
-默认 `EVAL_TARGET_TP=1`。有判题任务时，7 卡运行生成副本、1 卡运行判题模型。目标模型需要更多显存时可设 `EVAL_TARGET_TP=2` 或 `4`，此时分别使用 6＋2 卡或 4＋4 卡。`EVAL_PORT` 和 `EVAL_JUDGE_PORT` 默认是 8000、8001。`EVAL_REQUEST_CONCURRENCY` 是每个生成工作进程的请求并发数，默认 64。推理启动后通过服务端 `/tokenize` 校验 Think 前缀。
+## 8 卡调度
+
+每个阶段先用全部 8 张 H200 运行目标模型。生成工作按样本数和 token 预算优先安排较长的分片，最多同时运行 4 个工作进程。每个生成进程默认并发 128 个请求（`EVAL_REQUEST_CONCURRENCY`），按需准备图片和请求，目标模型由两个 API 进程分担请求预处理。服务启动后通过 `/tokenize` 校验 Think 前缀。
+
+完成本阶段生成后释放目标模型，把全部 8 张卡交给判题模型。MMBench 按完整 CircularEval 旋转组并发判题，MathVerse、MathVista、MMVet 和 MV-MATH 按样本并发，保留各自的评分与聚合规则。每个判题工作进程默认并发 64 个样本或旋转组（`EVAL_JUDGE_CONCURRENCY`）。中期阶段判题完成后才启动补充阶段。
+
+`EVAL_TARGET_TP` 和 `EVAL_JUDGE_TP` 均默认为 1，即每个阶段的当前服务运行 8 个推理副本。需要更多单副本显存时可独立设为 2 或 4，分别使用 4 个或 2 个副本。`EVAL_PORT` 和 `EVAL_JUDGE_PORT` 默认是 8000 和 8001。
 
 ## 断点续跑与结果
 
-MindCube、VQAv2 和 MMVet 按样本分片。工作进程逐条记录成功的生成，兼容的续跑可跳过已有生成与已完成分片。使用原有 `EVAL_RUN_NAME`、同一输出目录、模型、资产、代码和协议重启。运行清单记录这些输入的标识，变化后需使用新的运行名。
+MindCube、VQAv2 和 MMVet 按样本分片。工作进程逐条记录成功的生成，判题阶段直接读取本阶段的生成记录。使用原有 `EVAL_RUN_NAME`、同一输出目录、模型、资产、代码和协议重启，可跳过已经完成的生成或评分。运行清单记录这些输入的标识，变化后需使用新的运行名。
 
-程序每 30 秒记录 8 卡的 GPU 利用率。平均利用率持续低于 10% 时，15 分钟无进度会记日志，30 分钟无进度或持续低利用率达到 90 分钟会停止工作进程并保存进度。阈值用于在启智回收窗口前主动退出，由后续实例接着运行。GPU 采样来自当前实例的 `nvidia-smi`。
-
-`run_manifest.json` 记录运行状态和分片进度。`pipeline.jsonl` 记录运行事件和 GPU 利用率。两阶段都通过样本覆盖检查后，`summary.csv` 和 `summary.json` 才汇总 15 项。`score` 保留任务原始量纲，`score_percent` 统一为百分制。`truncation_rate` 用服务返回的 `finish_reason=length` 计算。`hit_token_cap` 单独统计输出 token 数达到预算的样本，`missing_complete_answer_tag` 单独统计没有完整答案标签的样本。每个分片保留逐样本生成以及所用评分文件。
+`run_manifest.json` 记录运行状态和分片进度。`pipeline.jsonl` 记录运行事件、阶段和副本分配。两阶段都通过样本覆盖检查后，`summary.csv` 和 `summary.json` 才汇总 15 项。`score` 保留任务原始量纲，`score_percent` 统一为百分制。`truncation_rate` 用服务返回的 `finish_reason=length` 计算。`hit_token_cap` 单独统计输出 token 数达到预算的样本，`missing_complete_answer_tag` 单独统计没有完整答案标签的样本。每个分片保留逐样本生成以及所用评分文件。
 
 ScienceQA 先取最终答案，再提取合法选项；VQAv2 将最终短答案交给原生评分。MMBench 使用 CircularEval，ReMI 使用全量分母和严格提取，MV-MATH 保存严格主分和判题对照分。MMVet 使用原生提示和分值标准，判题端限制输出为合法分值并限制重试。各模型发布结果时应标记协议 `project15-think-seed43-v1`。

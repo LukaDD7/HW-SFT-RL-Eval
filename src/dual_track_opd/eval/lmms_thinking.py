@@ -141,12 +141,37 @@ def _audited_completion(create, journal, budget, *args, **payload):
     return response
 
 
+def replay_generations(requests, journal, seed):
+    from lmms_eval.api.instance import GenerationResult, TokenCounts
+
+    results = []
+    for request in requests:
+        _, _, kwargs, doc_id, task, split = request.args
+        sample = (task, split, int(doc_id), int(request.idx))
+        entry = journal.get(sample)
+        if entry is None:
+            raise ValueError(f"Missing audited generation for {sample!r}")
+        if entry["seed"] != seed or entry["budget"] != int(kwargs.get("max_new_tokens", 1024)):
+            raise ValueError(f"Cached request parameters changed for {sample!r}")
+        response = entry["response"]
+        usage = response["usage"]
+        results.append(GenerationResult(
+            text=response["choices"][0]["message"]["content"],
+            token_counts=TokenCounts(input_tokens=usage["prompt_tokens"], output_tokens=usage["completion_tokens"],
+                                     reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0),
+        ))
+    return results
+
+
 def install_adapter(*, journal=None):
     from lmms_eval.models import get_model
     backend = get_model("openai")
     if backend.is_simple or backend.__module__ != "lmms_eval.models.chat.openai":
         raise RuntimeError("Think adapter requires the pinned lmms OpenAI chat backend")
-    if journal is not None:
+    journal_only = os.environ.get("HW_EVAL_JOURNAL_ONLY") == "1"
+    if journal_only and journal is None:
+        raise ValueError("Judge phase requires an audited response journal")
+    if journal is not None and not journal_only:
         _identify_serialized_messages(sys.modules[backend.__module__])
     apply_environment(os.environ)
     mode = mode_from_environment()
@@ -154,6 +179,8 @@ def install_adapter(*, journal=None):
 
     @wraps(original)
     def generate_until(self, requests):
+        if journal_only:
+            return replay_generations(requests, journal, int(os.environ["HW_EVAL_REQUEST_SEED"]))
         adapted = adapt_requests(requests, mode, identify=journal is not None)
         if not adapted:
             return []
@@ -211,7 +238,18 @@ def _evaluate(journal=None):
         from lmms_eval.tasks.mmvet import utils
         from .mmvet_judge import install
 
-        install(utils, journal.path.with_name("judge-progress"))
+        install(utils)
+    if os.environ.get("HW_EVAL_JOURNAL_ONLY") == "1":
+        from lmms_eval.api.task import ConfigurableTask
+        from .parallel_judge import install_parallel_doc_judge
+
+        workers = int(os.environ["HW_EVAL_JUDGE_CONCURRENCY"])
+        install_parallel_doc_judge(ConfigurableTask, workers)
+        if os.environ.get("HW_EVAL_MMBENCH_JUDGE") == "1":
+            from lmms_eval.tasks.mmbench.en_utils import mmbench_evaluator
+            from .parallel_judge import install_parallel_circular_eval
+
+            install_parallel_circular_eval(mmbench_evaluator, workers)
     from lmms_eval.__main__ import cli_evaluate
     cli_evaluate()
 

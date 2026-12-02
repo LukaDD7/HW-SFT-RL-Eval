@@ -1,4 +1,4 @@
-"""Process and utilization monitoring for one H200 evaluation allocation."""
+"""Process management for one H200 evaluation allocation."""
 from __future__ import annotations
 
 import contextlib
@@ -52,37 +52,6 @@ def wait_for_server(child, url, log, stop: Event, *, alias):
     raise RuntimeError(f"vLLM endpoint {url} failed to start. See {log}")
 
 
-class UtilizationWatch:
-    """Use a local heuristic to save work ahead of the platform's recycle window."""
-
-    def __init__(self):
-        self.low_since = None
-        self.last_progress = None
-        self.warned = False
-
-    def poll(self, now, mean, progress):
-        if progress != self.last_progress or self.last_progress is None:
-            self.last_progress = progress
-            self.changed_at = now
-            self.warned = False
-        if mean is not None:
-            if mean >= 10:
-                self.low_since = None
-                self.warned = False
-            elif self.low_since is None:
-                self.low_since = now
-        if self.low_since is None or mean is None:
-            return None
-        low_duration = now - self.low_since
-        stuck_duration = now - max(self.low_since, self.changed_at)
-        if low_duration >= 90 * 60 or stuck_duration >= 30 * 60:
-            return "pause"
-        if not self.warned and stuck_duration >= 15 * 60:
-            self.warned = True
-            return "warn"
-        return None
-
-
 def visible_h200(devices):
     if len(devices) != 8:
         raise ValueError(f"The team profile requires eight allocated GPUs, got {len(devices)}")
@@ -92,27 +61,3 @@ def visible_h200(devices):
     ).splitlines()
     if len(result) != 8 or any("H200" not in name for name in result):
         raise ValueError(f"The team profile requires eight visible H200 devices, got {result!r}")
-
-
-def monitor(devices, stop, progress, event):
-    watch = UtilizationWatch()
-    while not stop.is_set():
-        mean = None
-        try:
-            values = subprocess.check_output(
-                ["nvidia-smi", "-i", ",".join(devices), "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"],
-                text=True, timeout=10,
-            )
-            utilization = [int(value) for value in values.splitlines()]
-            if len(utilization) != len(devices):
-                raise ValueError("GPU utilization sample did not cover the allocation")
-            mean = sum(utilization) / len(utilization)
-            event("gpu_sample", utilization=utilization, mean=mean)
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            event("gpu_sample_error", detail=str(exc))
-        action = watch.poll(time.monotonic(), mean, progress())
-        if action:
-            event(f"utilization_{action}", mean=mean)
-        if action == "pause":
-            stop.set()
-        stop.wait(30)
