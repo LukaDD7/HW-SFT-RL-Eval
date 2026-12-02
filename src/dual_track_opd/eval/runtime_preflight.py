@@ -54,7 +54,8 @@ def validate_protocol_assets(
     Git worktrees do not contain ignored benchmark assets. A canonical run must
     fail before loading models if those assets are not linked or configured.
     """
-    if protocol not in {"b6-mixed", "project15", "project15-complement", "project15-extension"}:
+    team_protocol = protocol == "project15-think-seed43"
+    if not team_protocol and protocol not in {"b6-mixed", "project15", "project15-complement", "project15-extension"}:
         raise ValueError(f"unknown protocol: {protocol}")
 
     resolved_root = dataset_root or repo_root / "assets" / "datasets"
@@ -64,7 +65,7 @@ def validate_protocol_assets(
             f"Set DTOPD_DATASET_ROOT or link {repo_root / 'assets' / 'datasets'}; checked {resolved_root}"
         )
 
-    if protocol in {"b6-mixed", "project15"}:
+    if team_protocol or protocol in {"b6-mixed", "project15"}:
         remi_replay = repo_root / REMI_REPLAY
         if not remi_replay.is_file():
             raise FileNotFoundError(
@@ -76,12 +77,16 @@ def validate_protocol_assets(
             raise FileNotFoundError(
                 f"ReMI parquet files not found under {remi_dataset}"
             )
-        for name, relative, pattern in (
+        offline_tasks = [
             ("ScienceQA", "ScienceQA-IMG/data", "test-*.parquet"),
             ("MindCube", "MindCube_lmmseval/full", "combined-*.parquet"),
-            ("MMBench", "MMBench/data", "validation-*.parquet"),
-            ("MathVerse", "MathVerse", "testmini.parquet"),
-        ):
+        ]
+        if not team_protocol:
+            offline_tasks.extend([
+                ("MMBench", "MMBench/data", "validation-*.parquet"),
+                ("MathVerse", "MathVerse", "testmini.parquet"),
+            ])
+        for name, relative, pattern in offline_tasks:
             data = repo_root / "assets/datasets" / relative
             if not data.is_dir() or not any(data.glob(pattern)):
                 raise FileNotFoundError(
@@ -89,7 +94,7 @@ def validate_protocol_assets(
                     f"without Hub access; link assets/datasets first. Checked {data}"
                 )
 
-    if protocol in {"project15", "project15-complement", "project15-extension"}:
+    if team_protocol or protocol in {"project15", "project15-complement", "project15-extension"}:
         mv_math_replay = repo_root / MV_MATH_REPLAY
         if not mv_math_replay.is_file():
             raise FileNotFoundError(
@@ -99,7 +104,7 @@ def validate_protocol_assets(
         mv_math_metadata = resolved_root / "MV-MATH" / "MV-MATH.json"
         if not mv_math_metadata.is_file():
             raise FileNotFoundError(f"MV-MATH metadata not found: {mv_math_metadata}")
-    if protocol == "project15-extension":
+    if team_protocol or protocol == "project15-extension":
         for name, relative, pattern in (
             ("MMSI-Bench", "MMSI-Bench", "MMSI_Bench.parquet"),
             ("BLINK", "BLINK", "*/val-*.parquet"),

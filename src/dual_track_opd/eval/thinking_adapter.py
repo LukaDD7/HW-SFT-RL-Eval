@@ -21,6 +21,7 @@ VALID_MODES = ("auto", "think", "no-think")
 # runs with a think-only cap cannot be silently resumed.
 THINKING_PROTOCOL_VERSION = "open-mopd-b6-prompt-v4"
 THINK_ANSWER_SCORING_VERSION = "project15-tag-first-v1"
+TEAM_PROTOCOL_ENV = "HW_EVAL_TEAM_PROJECT15"
 THINKING_SYSTEM_PROMPT = (
     "Explain your reasoning inside <think>...</think>, then give the final answer inside <answer>...</answer>. "
     "Any request in the question for a short or direct response applies to the final answer only. "
@@ -49,6 +50,14 @@ SUFFIXES = {
     "remi": ("Return only the final answer. Do not provide reasoning.",
              "The final answer must be short and direct."),
 }
+TEAM_SUFFIXES = {
+    "mmsi_bench": ("Answer with the option's letter from the given choices directly. Enclose the option's letter within ``.",
+                   "The final answer must be the option's letter from the given choices."),
+    "scienceqa": ("Answer with the option's letter from the given choices directly.",
+                  "The final answer must be the option's letter from the given choices."),
+    "vqav2": ("Answer the question using a single word or phrase.",
+              "The final answer must be a single word or phrase."),
+}
 TASK_ALIASES = {
     "gqa": "gqa", "gqa_v2": "gqa",
     "mmbench": "mmbench", "mmbench_en_dev": "mmbench", "mmbench_en_dev_offline": "mmbench",
@@ -57,7 +66,7 @@ TASK_ALIASES = {
     "dynamath": "dynamath", "dynamath_reasoning": "dynamath", "dynamath_reasoning_v2": "dynamath",
     "remi": "remi",
     "mindcube": "mindcube", "mindcube_full": "mindcube", "mindcube_full_offline": "mindcube",
-    "vqav2": "vqav2", "vqav2_val": "vqav2",
+    "vqav2": "vqav2", "vqav2_val": "vqav2", "vqav2_val_offline": "vqav2",
     "scienceqa": "scienceqa", "scienceqa_img": "scienceqa", "scienceqa_img_offline": "scienceqa",
     "mv_math": "mv_math", "mv-math": "mv_math",
     "mathverse": "mathverse", "mathverse_testmini": "mathverse", "mathverse_testmini_offline": "mathverse",
@@ -135,9 +144,10 @@ def _text(content):
 
 
 def _neutral_suffix(text: str, benchmark: str) -> str:
-    if benchmark not in SUFFIXES:
+    suffixes = SUFFIXES | TEAM_SUFFIXES if os.environ.get(TEAM_PROTOCOL_ENV) == "1" else SUFFIXES
+    if benchmark not in suffixes:
         return text
-    old, new = SUFFIXES[benchmark]
+    old, new = suffixes[benchmark]
     # Keep whitespace and image placeholders; only replace the known footer.
     stripped = text.rstrip()
     if stripped.endswith(old):
@@ -204,6 +214,7 @@ def build_chat_template(template: str, mode: str) -> str:
 
 def protocol_record(mode: str | None = None) -> dict[str, Any]:
     resolved = mode_from_environment() if mode is None else normalize_mode(mode)
+    team = resolved == "think" and os.environ.get(TEAM_PROTOCOL_ENV) == "1"
     record = {
         "mode": resolved,
         "version": THINKING_PROTOCOL_VERSION if resolved != "auto" else None,
@@ -216,6 +227,9 @@ def protocol_record(mode: str | None = None) -> dict[str, Any]:
     }
     if resolved == "think":
         record["lmms_answer_scoring"] = THINK_ANSWER_SCORING_VERSION
+    if team:
+        record.update(version="project15-team-prompt-v1", lmms_answer_scoring="project15-team-tag-first-v1",
+                      suffix_policy="known task formatting footers only")
     record["sha256"] = hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
     return record
 

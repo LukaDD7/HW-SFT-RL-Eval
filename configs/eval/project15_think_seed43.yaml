@@ -1,0 +1,23 @@
+protocol: project15-think-seed43-v1
+seed: 43
+repeat_count: 1
+temperature: 1.0
+judge_alias: Qwen3-VL-32B-Instruct
+stages:
+  b6:
+    mmmu_pro: {suite: v2, max_new_tokens: 32768, rows: 1730}
+    mmbench: {suite: v1, task: mmbench_en_dev, max_new_tokens: 16384, rows: 4329}
+    remi: {suite: v1, max_new_tokens: 32768, rows: 2600}
+    mathverse: {suite: v1, task: mathverse_testmini, max_new_tokens: 16384, rows: 3940}
+    gqa: {suite: v2, max_new_tokens: 16384, rows: 12578}
+    scienceqa: {suite: v1, max_new_tokens: 4096, rows: 2017}
+    mindcube: {suite: v1, max_new_tokens: 8192, rows: 21154, shard_size: 512}
+  complement:
+    dynamath: {suite: v2, max_new_tokens: 32768, rows: 5010}
+    viewspatial: {suite: v2, max_new_tokens: 16384, rows: 5712}
+    vqav2: {suite: offline, max_new_tokens: 1024, rows: 214354, shard_size: 8192}
+    mv_math: {suite: v1, max_new_tokens: 32768, rows: 2009}
+    mathvista: {suite: offline, max_new_tokens: 16384, rows: 3000}
+    mmsi_bench: {suite: offline, max_new_tokens: 16384, rows: 1000}
+    blink: {suite: offline, max_new_tokens: 8192, rows: 1901}
+    mmvet: {suite: offline, max_new_tokens: 8192, rows: 218, shard_size: 16}

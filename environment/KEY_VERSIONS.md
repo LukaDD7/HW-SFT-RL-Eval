@@ -38,6 +38,12 @@ Use the `lmms-eval` commit above. If using a clean upstream checkout, apply the
 repository patch with `scripts/eval/apply_mmbench_patch.sh` before running
 judge-dependent tasks.
 
+For `project15-think-seed43`, install the DynaMath and MathVista scoring dependencies in the same environment:
+
+```bash
+python -m pip install 'math-verify[antlr4-13-2]==0.8.0' 'Levenshtein==0.27.3'
+```
+
 ## Environment variables
 
 Use environment variables instead of absolute paths:
