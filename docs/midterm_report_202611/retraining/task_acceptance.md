@@ -78,7 +78,7 @@ Use the canonical HWEval entrypoint at the reviewed commit of PR #26:
 
 ```bash
 EVAL_CKPT=/path/to/immutable/checkpoint \
-EVAL_RUN_NAME=<arm_id>_think_seed43_midterm7 \
+EVAL_RUN_NAME=<arm_id>_think_seed43_midterm7_model_defaults \
 HW_EVAL_ENV=/path/to/env \
 HW_JUDGE_MODEL=/path/to/Qwen3-VL-32B-Instruct \
 DTOPD_ASSET_ROOT=/path/to/benchmark/assets \
@@ -112,6 +112,13 @@ with seed 43. This round does not use avg@4. ReMI requires `--mode exact` and a
 single complete 2,600-row replay. DynaMath and ViewSpatial are not midterm B6
 rows; historical auto-mode, avg@4, or six-task aggregates are not substitutes.
 The independent v2 four-task protocol remains available but is not this B6.
+
+The target server must use `--generation-config auto`, matching the previous
+evaluation entrypoint. Requests do not override `top_k` or `top_p`; the target
+checkpoint's `generation_config.json` supplies them. The run manifest must
+record `generation_config=auto` and the inherited `checkpoint_sampling_defaults`
+so reviewers can compare them with that checkpoint file. Do not replace these
+model defaults with vLLM's neutral defaults.
 
 For every benchmark, provide the seed-43 score, completed/expected samples,
 truncation count/rate, judge or scorer identity, raw-output links, and a validity

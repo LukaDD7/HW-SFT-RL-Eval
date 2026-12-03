@@ -69,6 +69,7 @@ that every framework defines batch and optimizer steps identically.
 | Seven-task smoke command and evidence | `<command, external outputs, validity>` |
 | Full B6 command / run name / prompt mode | `<project15-think-seed43 --stage b6; unique midterm7 name; think>` |
 | Seed / temperature / aggregation | `43 / 1.0 / one generation per benchmark; no avg@4` |
+| Model sampling defaults | `<generation_config=auto; checkpoint top_k/top_p recorded in the run manifest>` |
 | Judge and scorer identities | `<Qwen3-VL-32B-Instruct, MMBench fail-closed patch, ReMI exact>` |
 | Run manifest and seven-task summary | `<external ${EVAL_RUN_NAME}/run_manifest.json and summary.json links>` |
 | ReMI full-denominator evidence | `<external replay, remi_seed43.json, and scoring log links>` |
