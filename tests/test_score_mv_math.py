@@ -1,9 +1,13 @@
 import json
+import sys
+
+import pytest
 
 from dual_track_opd.eval.score_mv_math import (
     _parse_judge_verdict,
     _strict_summary,
     extract_choice,
+    main,
     score_choice_rows,
     score_strict_from_judge_sidecar,
     summarize,
@@ -75,6 +79,53 @@ def test_strict_mode_gates_truncated_judge_true(tmp_path) -> None:
     assert summary["correct"] == 1
     assert summary["completion_gated_rows"] == 2
     assert summary["strict_weighted_accuracy"] == 1 / 3
+
+
+@pytest.mark.parametrize(("completed_verdict", "steps", "step_accuracy"), [
+    (None, 0, None),
+    ([1, 2], 2, 0.5),
+])
+def test_strict_cli_reports_unparsed_multistep_verdicts(
+    tmp_path, monkeypatch, completed_verdict, steps, step_accuracy
+) -> None:
+    replay = tmp_path / "replay.jsonl"
+    metadata = tmp_path / "metadata.json"
+    sidecar = tmp_path / "judge.jsonl"
+    output = tmp_path / "strict.json"
+    rows = [
+        {"sample_id": "1", "answer_type": "multi-step", "finish_reason": "stop"},
+        {"sample_id": "2", "answer_type": "multi-step", "finish_reason": "stop"},
+        {"sample_id": "3", "answer_type": "multi-step", "finish_reason": "length"},
+        {"sample_id": "4", "answer_type": "choice", "finish_reason": "stop"},
+    ]
+    verdicts = [None, completed_verdict, [2, 2], True]
+    replay.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    metadata.write_text(json.dumps([
+        {"problem_id": row["sample_id"], "answer_type": row["answer_type"]} for row in rows
+    ]), encoding="utf-8")
+    sidecar.write_text("".join(
+        json.dumps({"sample_id": row["sample_id"], "judge_verdict": verdict}) + "\n"
+        for row, verdict in zip(rows, verdicts, strict=True)
+    ), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "score_mv_math", "--mode", "strict", "--replay-jsonl", str(replay),
+        "--metadata-json", str(metadata), "--judge-sidecar", str(sidecar),
+        "--output-json", str(output),
+    ])
+
+    assert main() == 0
+
+    summary = json.loads(output.read_text(encoding="utf-8"))
+    assert summary["rows"] == 4
+    assert summary["completion_gated_rows"] == 1
+    assert summary["judge_unparsed_or_unextracted"] == verdicts.count(None)
+    assert summary["strict_weighted_accuracy"] == 1 / 4
+    assert summary["multi_step"] == {
+        "completed_rows": 2,
+        "completed_steps": steps,
+        "step_accuracy_rate_completed_rows": step_accuracy,
+        "question_completeness_rate": 0.0,
+    }
 
 
 def test_json_output_shape_matches_official_protocol(tmp_path) -> None:

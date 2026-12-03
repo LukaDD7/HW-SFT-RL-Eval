@@ -446,8 +446,13 @@ def _strict_summary(scored: list[dict[str, Any]]) -> dict[str, Any]:
     judge_unparsed = sum(item.get("judge_verdict") is None for item in scored)
     multi_rows = [item for item in scored if item.get("answer_type") == "multi-step"]
     completed_multi = [item for item in multi_rows if not item.get("completion_gated")]
-    completed_steps = sum(int(item["judge_verdict"][1]) for item in completed_multi)
-    completed_correct_steps = sum(int(item["judge_verdict"][0]) for item in completed_multi)
+    completed_verdicts = [
+        verdict
+        for item in completed_multi
+        if isinstance(verdict := item.get("judge_verdict"), tuple)
+    ]
+    completed_steps = sum(total for _, total in completed_verdicts)
+    completed_correct_steps = sum(correct for correct, _ in completed_verdicts)
     by_type: dict[str, dict[str, int]] = {}
     for item in scored:
         bucket = by_type.setdefault(str(item.get("answer_type", "unknown")), {"rows": 0, "correct": 0})
