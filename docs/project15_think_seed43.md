@@ -36,7 +36,7 @@ bash scripts/eval/run_pinned_eval.sh \
   --protocol project15-think-seed43 --think-mode think --stage b6
 ```
 
-为命令加 `EVAL_PLAN_ONLY=1` 可列出所选任务和分片。加 `EVAL_SMOKE=1` 可做七项小样本联调，结果写入独立的 `_smoke` 目录。先用真实 smoke 输出检查服务和评分，再使用相同输入、不带 `EVAL_SMOKE` 的命令运行完整七项。ReMI 的小样本联调沿用 2,600 行完整分母，不能作为正式成绩。只有所选阶段存在时，预检才要求其数据资产。
+为命令加 `EVAL_PLAN_ONLY=1` 可列出所选任务和分片。加 `EVAL_SMOKE=1` 可做七项小样本联调，结果写入独立的 `_smoke` 目录。先用真实 smoke 输出检查服务和评分，再使用相同输入、不带 `EVAL_SMOKE` 的命令运行完整七项。ReMI 的小样本联调只生成 8 行，即使评分函数名为 full-denominator 也不能把它当成 2,600 行正式结果，smoke 仅用于验证链路。只有所选阶段存在时，预检才要求其数据资产。
 
 ## 8 卡调度
 
