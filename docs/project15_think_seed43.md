@@ -2,6 +2,8 @@
 
 统一评测入口是 `scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43`。每个模型单独运行，默认先完成中期 7 项，再完成补充的 8 项；中期验收使用 `--stage b6`，只运行七项，不启动补充阶段。`--stage` 可重复使用，未提供时保留全部 15 项。目标模型使用 Think 模板和 Open-MOPD 提示词，逐请求发送 `seed=43` 和 `temperature=1.0`。默认模型上下文为 65,536 tokens。逐项预算由 [协议配置](../configs/eval/project15_think_seed43.yaml) 固定，单位是生成 tokens，包含推理和最终答案。
 
+目标模型服务显式使用 `--generation-config auto`，与旧评测入口一致，不在请求中覆盖 `top_k/top_p`，而是继承 checkpoint 的 `generation_config.json`。运行清单记录配置来源和继承到的 `top_k/top_p`，不能用 vLLM 的中性默认值替换模型默认值。
+
 | 阶段 | Benchmark | `max_new_tokens` |
 | --- | --- | ---: |
 | 中期 | MMMU-Pro | 32,768 |

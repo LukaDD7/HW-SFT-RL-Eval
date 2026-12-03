@@ -370,7 +370,7 @@ def server(model, port, alias, context, tp, dp, template=None):
     command = [str(Path(sys.executable).with_name("vllm")), "serve", str(model), "--host", "127.0.0.1",
                "--port", str(port), "--served-model-name", alias, "--max-model-len", str(context),
                "--tensor-parallel-size", str(tp), "--data-parallel-size", str(dp),
-               "--gpu-memory-utilization", "0.85", "--trust-remote-code", "--generation-config", "vllm", "--seed", "43"]
+               "--gpu-memory-utilization", "0.85", "--trust-remote-code", "--generation-config", "auto", "--seed", "43"]
     if template:
         command.extend(["--chat-template", str(template), "--chat-template-content-format", "openai"])
     command.extend(["--api-server-count", str(min(dp, 2) if template else 1)])
@@ -492,6 +492,11 @@ def runtime_versions():
                         "lmms_eval_local_diff_sha256": hashlib.sha256(backend_files).hexdigest()}
 
 
+def checkpoint_sampling_defaults(checkpoint):
+    config = json.loads((Path(checkpoint) / "generation_config.json").read_text())
+    return {key: config.get(key) for key in ("top_k", "top_p")}
+
+
 def identity_record(checkpoint, judge_model, assets, template, protocol, context, smoke, target_tp, runtime, *,
                     judge_tp, request_workers, judge_workers):
     hashes = {}
@@ -508,6 +513,7 @@ def identity_record(checkpoint, judge_model, assets, template, protocol, context
     dataset = {"path": str(assets), "hub_snapshots": snapshots, "file_count": len(evidence),
                "files_sha256": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
     return dict(generation=protocol, thinking_protocol=protocol_record("think"), checkpoint=fingerprint(checkpoint),
+                generation_config="auto", checkpoint_sampling_defaults=checkpoint_sampling_defaults(checkpoint),
                 judge_checkpoint=fingerprint(judge_model), assets=dataset, source_hashes=hashes,
                 template_sha256=hashlib.sha256(template.read_bytes()).hexdigest(), context=context,
                 smoke=smoke, target_tp=target_tp, runtime=runtime, judge_tp=judge_tp,

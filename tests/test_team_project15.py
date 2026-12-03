@@ -196,6 +196,16 @@ def test_metric_coverage_and_receipt_verification(tmp_path):
         team.lmms_evidence(job, tmp_path, journal_path, 43, 65536)
 
 
+def test_server_uses_checkpoint_generation_defaults():
+    command = team.server(Path("target"), 8000, "target", 65536, 1, 8)
+    assert command[command.index("--generation-config") + 1] == "auto"
+
+
+def test_checkpoint_sampling_defaults(tmp_path):
+    (tmp_path / "generation_config.json").write_text(json.dumps({"top_k": 20, "top_p": 0.8, "temperature": 0.7}))
+    assert team.checkpoint_sampling_defaults(tmp_path) == {"top_k": 20, "top_p": 0.8}
+
+
 def test_stage_uses_all_gpus_and_swaps_services(tmp_path, monkeypatch):
     protocol = yaml.safe_load(team.PROTOCOL_FILE.read_text())
     jobs = [job for job in team.plan(protocol, workers=128, assets=tmp_path, smoke=True) if job.stage == "b6"]
