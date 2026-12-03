@@ -67,23 +67,23 @@ that every framework defines batch and optimizer steps identically.
 | Evaluated checkpoint identity | `<matches final checkpoint above>` |
 | HWEval commit / config / `lmms-eval` commit | `<values>` |
 | Seven-task smoke command and evidence | `<command, external outputs, validity>` |
-| Full B6 command / run name / prompt mode | `<command; unique midterm7 name; mode>` |
-| Seeds / temperature / aggregation | `42,43,44,45 / 1.0 / mean avg@4` |
-| Judge and scorer identities | `<judge model/version, MMBench patch, ReMI exact>` |
-| v2 merged raw output | `<external ${EVAL_RUN_NAME} link>` |
-| v1 no-judge raw output + `remi_avg4.json` | `<external ${EVAL_RUN_NAME}_nojudge links>` |
-| v1 judged raw output | `<external ${EVAL_RUN_NAME}_judged link>` |
+| Full B6 command / run name / prompt mode | `<project15-think-seed43 --stage b6; unique midterm7 name; think>` |
+| Seed / temperature / aggregation | `43 / 1.0 / one generation per benchmark; no avg@4` |
+| Judge and scorer identities | `<Qwen3-VL-32B-Instruct, MMBench fail-closed patch, ReMI exact>` |
+| Run manifest and seven-task summary | `<external ${EVAL_RUN_NAME}/run_manifest.json and summary.json links>` |
+| ReMI full-denominator evidence | `<external replay, remi_seed43.json, and scoring log links>` |
+| Raw per-shard generation and scoring outputs | `<external run directory links>` |
 | Server prompt checks / resolved eval configs | `<external links>` |
 
 ## Seven-task B6 results
 
-All rows are required. Link a per-repeat table if it is too wide for this report.
-`Samples` means completed/expected for every repeat, not just one repeat.
-Truncation count and rate are required for every repeat. ReMI must show 2,600
-rows per repeat and use strict exact full-denominator scoring.
+All rows are required. `Samples` means completed/expected for the single seed-43
+generation. Truncation count and rate are required for every benchmark. ReMI
+must show 2,600 rows and use strict exact full-denominator scoring. Smoke scores
+and historical auto/avg@4 results do not belong in this table.
 
-| Benchmark | Four repeat scores | Avg@4 | Samples per repeat | Truncation n/rate per repeat | Judge/scorer | Raw output | Validity |
-| --- | --- | ---: | --- | --- | --- | --- | --- |
+| Benchmark | Seed-43 score | Completed / expected | Truncation n/rate | Judge/scorer | Raw output | Validity |
+| --- | ---: | --- | --- | --- | --- | --- |
 | MMMU-Pro | | | | | | | |
 | MMBench | | | | | | | |
 | ReMI | | | | | | | |
@@ -103,8 +103,8 @@ rows per repeat and use strict exact full-denominator scoring.
 
 - [ ] Owner's data, global-rollout-step, and optimizer-update calculations reconcile with resolved configs and logs.
 - [ ] Reviewer confirmed the matched pair, resolved-config equality/intentional differences and limitations, every parent/final checkpoint, code/backend revision, seed, and reuse decision.
-- [ ] All seven full B6 results have four repeats, complete denominators, truncation evidence, and valid scoring.
-- [ ] ReMI is strict exact with 2,600 rows per repeat; judged rows have judge provenance.
+- [ ] All seven full B6 results use Think, seed 43, one generation at temperature 1.0, complete denominators, truncation evidence, and valid scoring; no avg@4 is required for this round.
+- [ ] ReMI is strict exact with all 2,600 rows; judged rows have judge provenance and exhausted/malformed judge retries fail the run rather than become scores.
 - [ ] Negative/blocked/invalid outcomes and comparability limits are retained.
 - [ ] External artifact links are accessible; no raw artifacts or secrets were committed.
 - [ ] Consolidated midterm conclusions accurately reflect the evidence.
