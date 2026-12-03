@@ -151,6 +151,22 @@ def test_project15_complement_requires_mv_math_but_not_remi(tmp_path: Path) -> N
     )
 
 
+def test_project15_b6_does_not_require_complement_assets(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    dataset_root = tmp_path / "datasets"
+    (dataset_root / "ReMI").mkdir(parents=True)
+    (dataset_root / "ReMI" / "test.parquet").write_bytes(b"parquet")
+    remi = repo.joinpath(REMI_REPLAY)
+    remi.parent.mkdir(parents=True)
+    remi.write_text("{}", encoding="utf-8")
+    make_b6_offline_data(repo)
+    validate_protocol_assets(repo, protocol="project15-think-seed43", dataset_root=dataset_root, stages={"b6"})
+    with pytest.raises(FileNotFoundError, match="MV-MATH replay source not found"):
+        validate_protocol_assets(repo, protocol="project15-think-seed43", dataset_root=dataset_root, stages={"complement"})
+    with pytest.raises(ValueError, match="stage selection"):
+        validate_protocol_assets(repo, protocol="b6-mixed", dataset_root=dataset_root, stages={"b6"})
+
+
 def test_canonical_entrypoint_normalizes_runner_variables() -> None:
     script = Path(__file__).resolve().parents[1] / "scripts/eval/run_pinned_eval.sh"
     source = script.read_text(encoding="utf-8")

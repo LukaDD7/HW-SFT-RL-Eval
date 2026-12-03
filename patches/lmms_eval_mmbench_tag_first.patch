@@ -81,7 +81,7 @@
 -                    tmp = rd.randint(0, num_options - 1)
 -                    return chars[tmp], "Failed to predict, thus randomly generate one. "
 +                # Never turn an extraction failure into a random answer.
-+                return False, "Failed to predict after judge retries."
++                raise RuntimeError("Judge evaluation failed: unable to extract a valid option after three retries.")
 
      # Extract answer from multiple rolling records
      def eval_sub_data(self, sub_data, answer_map):

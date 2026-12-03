@@ -77,6 +77,14 @@ class Work:
         return root / self.stage / self.name / (f"{self.offset:06d}" if self.offset is not None else "full")
 
 
+def select_stages(protocol, stages):
+    if not stages:
+        return protocol
+    if len(stages) != len(set(stages)) or any(stage not in protocol["stages"] for stage in stages):
+        raise ValueError(f"Stages must be distinct and selected from {list(protocol['stages'])}")
+    return protocol | {"stages": {stage: protocol["stages"][stage] for stage in stages}}
+
+
 def plan(protocol, *, workers, assets, smoke=False):
     suites = {kind: load_suite(REPO / "configs/eval" / file) for kind, file in SUITES.items()}
     work = []
@@ -154,7 +162,8 @@ def lmms_evidence(job, directory, journal_path, seed, context, *, predict_only=F
     result = results[0]
     if job.spec.judge_required and not predict_only:
         failed_judge = ("Judge evaluation failed:", "Error in matching answer", "GPT API failed to answer.",
-                        "Server evaluation failed:", "Error in extracting answer for problem")
+                        "GPT output includes 0 / >1 letter", "Server evaluation failed:",
+                        "Error in extracting answer for problem")
         with (directory / "eval.log").open(encoding="utf-8") as logs:
             if any(message in line for line in logs for message in failed_judge):
                 raise RuntimeError(f"Native judge reported failed requests for {job.name}. See {directory / 'eval.log'}")
@@ -420,12 +429,16 @@ def run_stage(pending, *, root, cwd, env, checkpoint, judge_model, template, dev
     run_phase("judge", judging, judge_model, judge_port, judge_alias, 65536, judge_tp, judge)
 
 
-def check_assets(assets, cwd):
-    validate_protocol_assets(cwd, protocol="project15-think-seed43", dataset_root=assets / "datasets")
-    if not list((assets / "datasets/VQAv2/data").glob("validation-*.parquet")):
+def check_assets(assets, cwd, jobs):
+    validate_protocol_assets(cwd, protocol="project15-think-seed43", dataset_root=assets / "datasets",
+                             stages={job.stage for job in jobs})
+    selected = {job.name for job in jobs}
+    if "vqav2" in selected and not list((assets / "datasets/VQAv2/data").glob("validation-*.parquet")):
         raise FileNotFoundError("VQAv2 validation parquet files are missing")
     hub = assets / "hf_cache/hub"
     for name, (dataset, revision, patterns) in HUB_INPUTS.items():
+        if name.lower().replace("-", "_") not in selected:
+            continue
         cache = hub / f"datasets--{dataset}"
         ref = cache / "refs/main"
         if not ref.is_file() or ref.read_text().strip() != revision:
@@ -471,7 +484,8 @@ def runtime_versions():
         raise ValueError(f"Expected lmms-eval {pinned}, found {revision}")
     scorer = lmms_root / "lmms_eval/tasks/mmbench/mmbench_evals.py"
     cleaner = lmms_root / "lmms_eval/api/reasoning.py"
-    if "def extract_final_answer" not in scorer.read_text() or "terminal answer" not in cleaner.read_text():
+    if ("def extract_final_answer" not in scorer.read_text() or "terminal answer" not in cleaner.read_text()
+            or 'raise RuntimeError("Judge evaluation failed:' not in scorer.read_text()):
         raise RuntimeError("Prepare the pinned MMBench patch with scripts/eval/apply_mmbench_patch.sh")
     backend_files = subprocess.check_output(["git", "-C", str(lmms_root), "diff", "HEAD", "--", "lmms_eval"])
     return installed | {"lmms_eval_commit": revision,
@@ -485,7 +499,8 @@ def identity_record(checkpoint, judge_model, assets, template, protocol, context
         for path in sorted(directory.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
                 hashes[str(path.relative_to(REPO))] = hashlib.sha256(path.read_bytes()).hexdigest()
-    for path in (REPO / "scripts/sft_rl/remi_reeval.py", REPO / "patches/lmms_eval_mmbench_tag_first.patch"):
+    for path in (REPO / "scripts/sft_rl/remi_reeval.py", REPO / "patches/lmms_eval_mmbench_tag_first.patch",
+                 REPO / "patches/lmms_eval_mmbench_fail_closed.patch"):
         hashes[str(path.relative_to(REPO))] = hashlib.sha256(path.read_bytes()).hexdigest()
     snapshots = sorted(str(p.relative_to(assets)) for p in (assets / "hf_cache/hub").glob("datasets--*/snapshots/*"))
     evidence = [stamp(p) for directory in (assets / "datasets", assets / "remi_replay")
@@ -502,8 +517,11 @@ def identity_record(checkpoint, judge_model, assets, template, protocol, context
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", action="store_true", help="Print the frozen task list without starting services")
+    parser.add_argument("--stage", action="append", choices=("b6", "complement"),
+                        help="Run only this stage; repeat to select multiple stages")
     args = parser.parse_args()
     protocol = yaml.safe_load(PROTOCOL_FILE.read_text())
+    protocol = select_stages(protocol, args.stage)
     assets = Path(os.environ.get("DTOPD_ASSET_ROOT", REPO / "assets")).expanduser().resolve()
     smoke = os.environ.get("EVAL_SMOKE") == "1"
     workers = int(os.environ.get("EVAL_REQUEST_CONCURRENCY", "128"))
@@ -512,6 +530,8 @@ def main():
     jobs = plan(protocol, workers=workers, assets=assets, smoke=smoke)
     if args.plan or os.environ.get("EVAL_PLAN_ONLY") == "1":
         print(json.dumps(dict(protocol=protocol["protocol"], seed=protocol["seed"],
+                              repeat_count=protocol["repeat_count"], temperature=protocol["temperature"],
+                              stages=list(protocol["stages"]),
                               jobs=[dict(stage=j.stage, benchmark=j.name, task=j.spec.task or j.spec.contract_name,
                                          rows=j.rows, offset=j.offset, max_new_tokens=j.spec.max_new_tokens)
                                     for j in jobs]), indent=2))
@@ -541,7 +561,7 @@ def run(root, assets, checkpoint, judge_model, protocol, jobs, smoke):
         link.symlink_to(assets, target_is_directory=True)
     if link.resolve() != assets:
         raise ValueError("The run directory is linked to another benchmark asset root")
-    check_assets(assets, cwd)
+    check_assets(assets, cwd, jobs)
     context = int(os.environ.get("EVAL_MAX_LEN", "65536"))
     if context <= max(job.spec.max_new_tokens for job in jobs):
         raise ValueError("EVAL_MAX_LEN must leave context space for benchmark inputs")

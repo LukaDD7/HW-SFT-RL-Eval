@@ -1,6 +1,6 @@
 # Project15 Think · seed 43
 
-统一评测入口是 `scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43`。每个模型单独运行一次，先完成中期 7 项，再完成补充的 8 项。目标模型使用 Think 模板和 Open-MOPD 提示词，逐请求发送 `seed=43` 和 `temperature=1.0`。默认模型上下文为 65,536 tokens。逐项预算由 [协议配置](../configs/eval/project15_think_seed43.yaml) 固定，单位是生成 tokens，包含推理和最终答案。
+统一评测入口是 `scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43`。每个模型单独运行，默认先完成中期 7 项，再完成补充的 8 项；中期验收使用 `--stage b6`，只运行七项，不启动补充阶段。`--stage` 可重复使用，未提供时保留全部 15 项。目标模型使用 Think 模板和 Open-MOPD 提示词，逐请求发送 `seed=43` 和 `temperature=1.0`。默认模型上下文为 65,536 tokens。逐项预算由 [协议配置](../configs/eval/project15_think_seed43.yaml) 固定，单位是生成 tokens，包含推理和最终答案。
 
 | 阶段 | Benchmark | `max_new_tokens` |
 | --- | --- | ---: |
@@ -32,10 +32,11 @@ export HW_JUDGE_MODEL=/path/to/Qwen3-VL-32B-Instruct
 export DTOPD_ASSET_ROOT=/path/to/HW-PostTraining-Bench/assets
 export DTOPD_EVAL_ROOT=/path/to/persistent/eval-runs
 export EVAL_RUN_NAME=my_model_project15_seed43
-bash scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43
+bash scripts/eval/run_pinned_eval.sh \
+  --protocol project15-think-seed43 --think-mode think --stage b6
 ```
 
-为命令加 `EVAL_PLAN_ONLY=1` 可列出任务和分片。加 `EVAL_SMOKE=1` 可做小样本联调，结果写入独立的 `_smoke` 目录。正式结果使用完整分母，ReMI 的小样本联调也沿用完整分母，因此仅用于验证链路。
+为命令加 `EVAL_PLAN_ONLY=1` 可列出所选任务和分片。加 `EVAL_SMOKE=1` 可做七项小样本联调，结果写入独立的 `_smoke` 目录。先用真实 smoke 输出检查服务和评分，再使用相同输入、不带 `EVAL_SMOKE` 的命令运行完整七项。ReMI 的小样本联调沿用 2,600 行完整分母，不能作为正式成绩。只有所选阶段存在时，预检才要求其数据资产。
 
 ## 8 卡调度
 
@@ -49,6 +50,6 @@ bash scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43
 
 MindCube、VQAv2 和 MMVet 按样本分片。工作进程逐条记录成功的生成，判题阶段直接读取本阶段的生成记录。使用原有 `EVAL_RUN_NAME`、同一输出目录、模型、资产、代码和协议重启，可跳过已经完成的生成或评分。运行清单记录这些输入的标识，变化后需使用新的运行名。
 
-`run_manifest.json` 记录运行状态和分片进度。`pipeline.jsonl` 记录运行事件、阶段和副本分配。两阶段都通过样本覆盖检查后，`summary.csv` 和 `summary.json` 才汇总 15 项。`score` 保留任务原始量纲，`score_percent` 统一为百分制。`truncation_rate` 用服务返回的 `finish_reason=length` 计算。`hit_token_cap` 单独统计输出 token 数达到预算的样本，`missing_complete_answer_tag` 单独统计没有完整答案标签的样本。每个分片保留逐样本生成以及所用评分文件。
+`run_manifest.json` 记录运行状态、所选阶段和分片进度。`pipeline.jsonl` 记录运行事件、阶段和副本分配。所选阶段都通过样本覆盖检查后，`summary.csv` 和 `summary.json` 才汇总七项（默认全阶段时为 15 项）。`score` 保留任务原始量纲，`score_percent` 统一为百分制。`truncation_rate` 用服务返回的 `finish_reason=length` 计算。`hit_token_cap` 单独统计输出 token 数达到预算的样本，`missing_complete_answer_tag` 单独统计没有完整答案标签的样本。每个分片保留逐样本生成以及所用评分文件。
 
-ScienceQA 先取最终答案，再提取合法选项；VQAv2 将最终短答案交给原生评分。MMBench 使用 CircularEval，ReMI 使用全量分母和严格提取，MV-MATH 保存严格主分和判题对照分。MMVet 使用原生提示和分值标准，判题端限制输出为合法分值并限制重试。各模型发布结果时应标记协议 `project15-think-seed43-v1`。
+ScienceQA 先取最终答案，再提取合法选项；VQAv2 将最终短答案交给原生评分。MMBench 使用 CircularEval；判题重试耗尽或回复无法提取时必须中止，不能把失败当作普通零分进入汇总。ReMI 使用全量分母和严格提取，MV-MATH 保存严格主分和判题对照分。MMVet 使用原生提示和分值标准，判题端限制输出为合法分值并限制重试。各模型发布结果时应标记协议 `project15-think-seed43-v1`。

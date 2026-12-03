@@ -21,7 +21,8 @@ Usage:
     bash scripts/eval/run_pinned_eval.sh --protocol project15-extension
 
   EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_run HW_EVAL_ENV=/path/to/env \
-    bash scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43
+    bash scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43 \
+      --think-mode think --stage b6
 
 Protocols:
   b6-mixed   Default. Midterm seven: v2 GQA/MMMU-Pro + v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse
@@ -34,6 +35,8 @@ Prompt adapter:
   --think-mode auto|think|no-think
   Default: EVAL_THINK_MODE, then SFT_RL_THINK_MODE, then think for B6/extension.
   project15-think-seed43 requires think. Set EVAL_PLAN_ONLY=1 for its task plan.
+  --stage b6|complement selects one stage and may be repeated; default: both.
+  Stage selection is supported only by project15-think-seed43.
   The historical project15 and project15-complement protocols default to auto.
   Think uses the Open-MOPD prompt. B6 and Project15 support think/no-think
   comparison arms; all modes share each protocol's output budgets.
@@ -48,6 +51,7 @@ EOF
 
 protocol="b6-mixed"
 think_mode="${EVAL_THINK_MODE:-${SFT_RL_THINK_MODE:-}}"
+stages=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -59,6 +63,11 @@ while [[ $# -gt 0 ]]; do
     --think-mode)
       [[ $# -ge 2 ]] || { usage; exit 2; }
       think_mode="$2"
+      shift 2
+      ;;
+    --stage)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      stages+=("--stage" "$2")
       shift 2
       ;;
     -h|--help)
@@ -77,6 +86,10 @@ case "$protocol" in
   b6-mixed|project15|project15-complement|project15-extension|project15-think-seed43) ;;
   *) echo "Unknown protocol: $protocol" >&2; usage; exit 2 ;;
 esac
+if [[ ${#stages[@]} -gt 0 && "$protocol" != "project15-think-seed43" ]]; then
+  echo "FATAL: --stage is supported only by project15-think-seed43" >&2
+  exit 2
+fi
 if [[ -z "$think_mode" ]]; then
   case "$protocol" in
     b6-mixed|project15-extension|project15-think-seed43) think_mode=think ;;
@@ -96,7 +109,7 @@ export PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}"
 
 if [[ "$protocol" == "project15-think-seed43" ]]; then
   [[ "$think_mode" == think ]] || { echo "FATAL: project15-think-seed43 requires Think mode" >&2; exit 2; }
-  exec "${PY}" -m dual_track_opd.eval.team_project15
+  exec "${PY}" -m dual_track_opd.eval.team_project15 "${stages[@]}"
 fi
 
 # Canonical preflight: fail before loading any vLLM process when the selected

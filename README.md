@@ -77,7 +77,7 @@ The evaluation runtime also requires a pinned `lmms-eval` checkout. See
 | Project15 avg@4 | 15-task v1/offline suite, four sampled generations | `scripts/eval/run_pinned_eval.sh --protocol project15` |
 | Project15 complement avg@4 | Run the six Project15 tasks not covered by midterm B6: VQAv2, MV-MATH, MMSI-Bench, BLINK, MathVista, MMVet | `scripts/eval/run_pinned_eval.sh --protocol project15-complement` |
 | Project15 extension avg@4 | MMSI-Bench, BLINK, MV-MATH, MathVista and MMVet in Think mode | `scripts/eval/run_pinned_eval.sh --protocol project15-extension` |
-| Project15 Think seed43 | Team H200 protocol, midterm seven followed by eight additional tasks | `scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43` |
+| Project15 Think seed43 | Team H200 protocol, one generation at temperature 1.0; `--stage b6` selects the midterm seven without the complement | `scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43 --think-mode think --stage b6` |
 | ReMI strict | Full 2,600-row denominator, task-aware extraction | `scripts/sft_rl/remi_reeval.py --mode exact` |
 | MV-MATH strict | Completed-answer gate over judge sidecar | `python -m dual_track_opd.eval.score_mv_math --mode strict` |
 

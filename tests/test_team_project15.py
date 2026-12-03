@@ -1,3 +1,7 @@
+import json
+import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -37,6 +41,63 @@ def test_frozen_plan_and_nonoverlapping_shards(tmp_path):
             assert job.rows == job.limit
             end += job.rows
         assert end == expected_rows
+
+
+def test_b6_stage_selection_reaches_the_frozen_plan(tmp_path):
+    protocol = yaml.safe_load(team.PROTOCOL_FILE.read_text())
+    selected = team.select_stages(protocol, ["b6"])
+    jobs = team.plan(selected, workers=128, assets=tmp_path)
+    assert list(selected["stages"]) == ["b6"]
+    assert list(protocol["stages"]) == ["b6", "complement"]
+    assert list(dict.fromkeys(job.name for job in jobs)) == [
+        "mmmu_pro", "mmbench", "remi", "mathverse", "gqa", "scienceqa", "mindcube",
+    ]
+    assert {job.name: job.spec.max_new_tokens for job in jobs} == {
+        "mmmu_pro": 32768, "mmbench": 16384, "remi": 32768, "mathverse": 16384,
+        "gqa": 16384, "scienceqa": 4096, "mindcube": 8192,
+    }
+    assert all(job.suite.defaults["seed"] == 43 and job.suite.defaults["repeat_count"] == 1 for job in jobs)
+    with pytest.raises(ValueError, match="distinct"):
+        team.select_stages(protocol, ["b6", "b6"])
+    with pytest.raises(ValueError, match="selected"):
+        team.select_stages(protocol, ["other"])
+
+    result = subprocess.run([
+        "bash", str(team.REPO / "scripts/eval/run_pinned_eval.sh"),
+        "--protocol", "project15-think-seed43", "--think-mode", "think", "--stage", "b6",
+    ], env=os.environ | {"EVAL_PLAN_ONLY": "1", "HW_EVAL_ENV": str(Path(sys.executable).parent.parent)},
+        capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    printed = json.loads(result.stdout)
+    assert printed["stages"] == ["b6"]
+    assert (printed["seed"], printed["repeat_count"], printed["temperature"]) == (43, 1, 1.0)
+    assert list(dict.fromkeys(job["benchmark"] for job in printed["jobs"])) == [
+        "mmmu_pro", "mmbench", "remi", "mathverse", "gqa", "scienceqa", "mindcube",
+    ]
+
+
+def test_mmbench_malformed_judge_replies_cannot_become_a_score(tmp_path):
+    protocol = yaml.safe_load(team.PROTOCOL_FILE.read_text())
+    job = next(job for job in team.plan(protocol, workers=3, assets=tmp_path) if job.name == "mmbench")
+    job = replace(job, rows=1, limit=1)
+    result_dir = tmp_path / "lmms/mmbench/model"
+    result_dir.mkdir(parents=True)
+    task = job.spec.task
+    team.save(result_dir / "sample_results.json", {
+        "config": {"random_seed": 43, "gen_kwargs": {"max_new_tokens": 16384, "temperature": 1.0}},
+        "configs": {task: {}}, "n-samples": {task: {"original": 1, "effective": 1}},
+        "results": {task: {"acc,none": 0.0}},
+    })
+    (result_dir / f"sample_samples_{task}.jsonl").write_text('{"doc_id":0}\n')
+    journal_path = tmp_path / "responses.jsonl"
+    with ResponseJournal(journal_path) as journal:
+        journal.save((task, "dev", 0, 0), {
+            "choices": [{"finish_reason": "stop", "message": {"content": "<answer>A</answer>"}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 5},
+        }, seed=43, budget=16384)
+    (tmp_path / "eval.log").write_text('GPT output includes 0 / >1 letter in "ABCD": cannot decide\n')
+    with pytest.raises(RuntimeError, match="Native judge reported failed requests"):
+        team.lmms_evidence(job, tmp_path, journal_path, 43, 65536)
 
 
 @pytest.mark.parametrize(("response", "want"), [
