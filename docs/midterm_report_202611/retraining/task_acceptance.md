@@ -74,7 +74,9 @@ config and logs.
 
 ## 4. Run smoke and then the seven-task B6
 
-Use the canonical HWEval entrypoint at the reviewed commit of PR #26:
+Use the canonical HWEval entrypoint from the latest upstream `main`. With no
+protocol, prompt-mode, or stage arguments, it selects the shared seven-task
+Think seed-43 protocol:
 
 ```bash
 EVAL_CKPT=/path/to/immutable/checkpoint \
@@ -83,9 +85,13 @@ HW_EVAL_ENV=/path/to/env \
 HW_JUDGE_MODEL=/path/to/Qwen3-VL-32B-Instruct \
 DTOPD_ASSET_ROOT=/path/to/benchmark/assets \
 DTOPD_EVAL_ROOT=/path/to/external/results \
-bash scripts/eval/run_pinned_eval.sh \
-  --protocol project15-think-seed43 --think-mode think --stage b6
+bash scripts/eval/run_pinned_eval.sh
 ```
+
+This default is exactly `--protocol project15-think-seed43 --think-mode think
+--stage b6`. Do not set `EVAL_THINK_MODE` or `SFT_RL_THINK_MODE` to another
+mode. A checkout predating the unified default must use that explicit command;
+pin and report the actual commit either way.
 
 Use `EVAL_SMOKE=1` for the seven-task smoke first. It writes to the distinct
 `${EVAL_RUN_NAME}_smoke` directory. Inspect real outputs and judge/scorer logs;
@@ -93,7 +99,8 @@ only then start full evaluation with the same inputs and without `EVAL_SMOKE`.
 Do not use smoke metrics in the report's result table. Keep prompt mode,
 checkpoint, data assets, judge, and scoring configuration consistent across a
 comparison cohort. Any deviation requires a new run name and an explicit
-comparability note. `--stage b6` excludes the eight complementary tasks.
+comparability note. The default `--stage b6` excludes the eight complementary
+tasks; select all 15 only with explicit `--stage b6 --stage complement`.
 
 Required full B6 set and generation budgets:
 

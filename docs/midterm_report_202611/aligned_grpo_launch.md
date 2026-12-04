@@ -222,7 +222,22 @@ GPU 实例验收依次检查：终端退出后 supervisor/训练仍存活、step
 另需日志明确 `Resuming from .../global_step_N` 且从 N+1 推进。仅凭本地测试、进程启动、loss 有限或
 生成 checkpoint 目录，不能判定 400-step 训练或 optimizer resume 已成功。
 
-## 6. 训练完成后自动接七项 B6 Eval
+## 6. 训练完成后的当前七项 B6 Eval
+
+当前验收不再使用本节旧 follow-up 的 auto/avg@4 配置。同步最新 HWEval `main`，
+按 [共享验收合同](retraining/task_acceptance.md) 配置 immutable checkpoint、独立 run name、
+环境、judge、数据资产和 Git 外输出目录，先运行 `EVAL_SMOKE=1 bash
+scripts/eval/run_pinned_eval.sh`，检查真实 smoke 后去掉 `EVAL_SMOKE` 运行同一命令。
+不传协议、模式或阶段参数，即与 T1 一样选择七项 Think、seed 43、temperature 1.0、
+单次生成、`generation_config=auto` 和 checkpoint 默认 top-k/top-p。
+
+T1 当前结果见 [Think seed-43 七项报告](t1_grpo_think_seed43_results.md)。T2/T3 也必须用
+这个默认口径重跑，已有 auto/avg@4 分数只能作为历史记录，不能代替当前验收。
+
+### 历史 avg@4 自动化记录（不用于当前验收）
+
+以下保留旧 runbook 供复现历史运行，不得将其 avg@4 输出当作当前 Think seed-43 结果。
+旧命令会显式选择 `b6-mixed`，不受最新 main 的新默认协议影响。
 
 在 GPU 实例的 HWEval 仓库根目录只需执行下面一条命令。路径、离线设置、评测环境和
 GPU/端口分配都已写入脚本，不需要手动 export，也不要再添加 `nohup`、`&` 或 `disown`：
