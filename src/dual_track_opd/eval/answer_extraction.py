@@ -6,14 +6,45 @@ import ast
 import re
 
 ANSWER_TAG_RE = re.compile(r"<answer>\s*(.*?)\s*</answer>", re.DOTALL)
+_COMPLETE_ANSWER_TAG_RE = re.compile(r"<answer>\s*((?:(?!</?answer>).)*?)\s*</answer>", re.IGNORECASE | re.DOTALL)
 STANDALONE_LETTER_RE = re.compile(r"\b([A-Z])\b")
 
 
-def extract_answer_tag(response: str) -> str | None:
+def extract_answer_tag(response: str, *, complete=False) -> str | None:
     """Return the content of the last ``<answer>`` tag, if any."""
 
-    matches = list(ANSWER_TAG_RE.finditer(str(response or "")))
+    pattern = _COMPLETE_ANSWER_TAG_RE if complete else ANSWER_TAG_RE
+    matches = list(pattern.finditer(str(response or "")))
     return matches[-1].group(1).strip() if matches else None
+
+
+_FINAL_OPTION = re.compile(
+    r"(?:(?:the )?(?:final )?answer\s*(?:is\s+|[:：]\s*))?(?:option\s+)?"
+    r"(?:\(([A-Z])\)\.?|([A-Z])(?:[.)：:][^\n]*)?)",
+    re.IGNORECASE | re.DOTALL,
+)
+_THINK_CLOSE = re.compile(r"</think>", re.IGNORECASE)
+_REASONING_OR_ANSWER_MARKUP = re.compile(r"</?(?:think|answer)\b", re.IGNORECASE)
+
+
+def final_answer_text(response: str) -> str:
+    """Extract explicit final text, or use a plain answer without markup."""
+    tail = _THINK_CLOSE.split(response)[-1]
+    answer = extract_answer_tag(tail, complete=True)
+    if answer is not None:
+        return answer
+    if _REASONING_OR_ANSWER_MARKUP.search(tail):
+        return ""
+    return tail.strip()
+
+
+def scienceqa_option(response: str, option_count: int) -> str:
+    """Normalize an explicit ScienceQA answer to a valid option letter."""
+    match = _FINAL_OPTION.fullmatch(final_answer_text(response))
+    if not match:
+        return ""
+    option = (match[1] or match[2]).upper()
+    return option if 0 <= ord(option) - ord("A") < option_count else ""
 
 
 def extract_option_letter(text: str) -> str | None:

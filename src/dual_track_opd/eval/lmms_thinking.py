@@ -9,13 +9,16 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 from functools import wraps
 from pathlib import Path
 
 from .answer_extraction import (
-    extract_answer_tag, gqa_v2_process_results, mmmu_pro_v2_process_results,
+    extract_answer_tag, final_answer_text, gqa_v2_process_results, mmmu_pro_v2_process_results,
+    scienceqa_option,
     strip_stale_answer_tags, viewspatial_v2_process_results,
 )
+from .response_journal import IdentifiedMessages, ResponseJournal, validate_completion
 from .thinking_adapter import (
     apply_environment, apply_openai_messages,
     mode_from_environment, protocol_record,
@@ -40,7 +43,7 @@ def _map_responses(responses, extract):
             for response in responses]
 
 
-def install_think_scoring(task_class):
+def install_think_scoring(task_class, *, team=False):
     """Apply the audited extraction rules before scoring native Think tasks."""
     native_process_results = task_class.process_results
 
@@ -51,8 +54,14 @@ def install_think_scoring(task_class):
             if scorer := _V2_RESULT_SCORERS.get(name):
                 predictions = results[0] if isinstance(results[0], list) else results
                 return scorer(doc, [response.strip() for response in predictions])
-            if name == "dynamath_reasoning":
+            if team and name == "scienceqa_img":
+                results = _map_responses(results, lambda response: scienceqa_option(response, len(doc["choices"])))
+            elif team and (name in {"vqav2_val", "mmvet", "mathverse_testmini"} or name.startswith("mathvista_")):
+                results = _map_responses(results, final_answer_text)
+            elif name == "dynamath_reasoning":
                 results = _map_responses(results, strip_stale_answer_tags)
+            elif team and (name in _NATIVE_TAG_FIRST_TASKS or name.startswith("blink_")):
+                results = _map_responses(results, final_answer_text)
             elif name in _NATIVE_TAG_FIRST_TASKS or name.startswith("blink_"):
                 results = _map_responses(results, _last_answer_or_original)
         return native_process_results(self, doc, results, full_docs=full_docs)
@@ -60,7 +69,7 @@ def install_think_scoring(task_class):
     task_class.process_results = process_results
 
 
-def adapt_requests(requests, mode):
+def adapt_requests(requests, mode, *, identify=False):
     if mode == "auto":
         return list(requests)
     adapted = []
@@ -69,7 +78,9 @@ def adapt_requests(requests, mode):
         if not callable(converter):
             raise TypeError("Think adapter requires the lmms OpenAI chat request interface")
 
-        def adapted_converter(doc, original=converter, task_name=task):
+        sample = (task, split, int(doc_id), int(request.idx)) if identify else None
+
+        def adapted_converter(doc, original=converter, task_name=task, sample_key=sample):
             messages = apply_openai_messages(original(doc), task_name=task_name, mode=mode)
             # lmms ChatMessages requires typed content lists even for system
             # text; the direct OpenAI replay API also accepts plain strings.
@@ -88,7 +99,7 @@ def adapt_requests(requests, mode):
                                                    for p in message["content"]]
                     path.write_text(json.dumps({"protocol": protocol_record(mode), "messages": preview},
                                                ensure_ascii=False, indent=2), encoding="utf-8")
-            return messages
+            return IdentifiedMessages(messages, sample_key) if sample_key is not None else messages
 
         updated = copy.copy(request)
         updated.arguments = (context, adapted_converter, kwargs, doc_id, task, split)
@@ -96,18 +107,81 @@ def adapt_requests(requests, mode):
     return adapted
 
 
-def install_adapter():
+def _identify_serialized_messages(module):
+    original = module.ChatMessages
+
+    class AuditedMessages(original):
+        def __init__(self, *, messages):
+            super().__init__(messages=messages)
+            object.__setattr__(self, "_sample", messages.sample)
+
+        def to_openai_messages(self, *args, **kwargs):
+            return IdentifiedMessages(super().to_openai_messages(*args, **kwargs), self._sample)
+
+    module.ChatMessages = AuditedMessages
+
+
+def _audited_completion(create, journal, budget, *args, **payload):
+    from openai.types.chat import ChatCompletion
+
+    sample = payload["messages"].sample
+    payload["messages"] = list(payload["messages"])
+    seed = int(os.environ["HW_EVAL_REQUEST_SEED"])
+    context = int(os.environ["HW_EVAL_CONTEXT_LENGTH"])
+    payload["seed"] = seed
+    if cached := journal.get(sample):
+        if cached["seed"] != seed or cached["budget"] != budget:
+            raise ValueError(f"Cached request parameters changed for {sample!r}")
+        return ChatCompletion.model_validate(cached["response"])
+    response = create(*args, **payload)
+    choice = response.choices[0]
+    usage = response.usage.model_dump() if response.usage else {}
+    validate_completion(choice.message.content, choice.finish_reason, usage, budget, context)
+    journal.save(sample, response.model_dump(mode="json"), seed=seed, budget=budget)
+    return response
+
+
+def replay_generations(requests, journal, seed):
+    from lmms_eval.api.instance import GenerationResult, TokenCounts
+
+    results = []
+    for request in requests:
+        _, _, kwargs, doc_id, task, split = request.args
+        sample = (task, split, int(doc_id), int(request.idx))
+        entry = journal.get(sample)
+        if entry is None:
+            raise ValueError(f"Missing audited generation for {sample!r}")
+        if entry["seed"] != seed or entry["budget"] != int(kwargs.get("max_new_tokens", 1024)):
+            raise ValueError(f"Cached request parameters changed for {sample!r}")
+        response = entry["response"]
+        usage = response["usage"]
+        results.append(GenerationResult(
+            text=response["choices"][0]["message"]["content"],
+            token_counts=TokenCounts(input_tokens=usage["prompt_tokens"], output_tokens=usage["completion_tokens"],
+                                     reasoning_tokens=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0),
+        ))
+    return results
+
+
+def install_adapter(*, journal=None):
     from lmms_eval.models import get_model
     backend = get_model("openai")
     if backend.is_simple or backend.__module__ != "lmms_eval.models.chat.openai":
         raise RuntimeError("Think adapter requires the pinned lmms OpenAI chat backend")
+    journal_only = os.environ.get("HW_EVAL_JOURNAL_ONLY") == "1"
+    if journal_only and journal is None:
+        raise ValueError("Judge phase requires an audited response journal")
+    if journal is not None and not journal_only:
+        _identify_serialized_messages(sys.modules[backend.__module__])
     apply_environment(os.environ)
     mode = mode_from_environment()
     original = backend.generate_until
 
     @wraps(original)
     def generate_until(self, requests):
-        adapted = adapt_requests(requests, mode)
+        if journal_only:
+            return replay_generations(requests, journal, int(os.environ["HW_EVAL_REQUEST_SEED"]))
+        adapted = adapt_requests(requests, mode, identify=journal is not None)
         if not adapted:
             return []
         # A suite process normally evaluates one task. Group mixed-task calls
@@ -129,6 +203,8 @@ def install_adapter():
                 def create_with_budget(*args, **payload):
                     key = "max_completion_tokens" if "max_completion_tokens" in payload else "max_tokens"
                     payload[key] = budget
+                    if journal is not None:
+                        return _audited_completion(create, journal, budget, *args, **payload)
                     return create(*args, **payload)
 
                 completions.create = create_with_budget
@@ -146,14 +222,44 @@ def install_adapter():
     return backend
 
 
-def main():
-    install_adapter()
+def _evaluate(journal=None):
+    if journal is None:
+        install_adapter()
+    else:
+        install_adapter(journal=journal)
     if mode_from_environment() == "think":
         from lmms_eval.api.task import ConfigurableTask
 
-        install_think_scoring(ConfigurableTask)
+        if journal is None:
+            install_think_scoring(ConfigurableTask)
+        else:
+            install_think_scoring(ConfigurableTask, team=True)
+    if os.environ.get("HW_EVAL_BOUNDED_MMVET") == "1":
+        from lmms_eval.tasks.mmvet import utils
+        from .mmvet_judge import install
+
+        install(utils)
+    if os.environ.get("HW_EVAL_JOURNAL_ONLY") == "1":
+        from lmms_eval.api.task import ConfigurableTask
+        from .parallel_judge import install_parallel_doc_judge
+
+        workers = int(os.environ["HW_EVAL_JUDGE_CONCURRENCY"])
+        install_parallel_doc_judge(ConfigurableTask, workers)
+        if os.environ.get("HW_EVAL_MMBENCH_JUDGE") == "1":
+            from lmms_eval.tasks.mmbench.en_utils import mmbench_evaluator
+            from .parallel_judge import install_parallel_circular_eval
+
+            install_parallel_circular_eval(mmbench_evaluator, workers)
     from lmms_eval.__main__ import cli_evaluate
     cli_evaluate()
+
+
+def main():
+    if path := os.environ.get("HW_EVAL_RESPONSE_JOURNAL"):
+        with ResponseJournal(Path(path)) as journal:
+            _evaluate(journal)
+    else:
+        _evaluate()
 
 
 if __name__ == "__main__":

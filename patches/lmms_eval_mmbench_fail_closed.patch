@@ -1,0 +1,11 @@
+--- a/lmms_eval/tasks/mmbench/mmbench_evals.py
++++ b/lmms_eval/tasks/mmbench/mmbench_evals.py
+@@ -214,7 +214,7 @@
+ 
+             if retry == 0:
+                 # Never turn an extraction failure into a random answer.
+-                return False, "Failed to predict after judge retries."
++                raise RuntimeError("Judge evaluation failed: unable to extract a valid option after three retries.")
+ 
+     # Extract answer from multiple rolling records
+     def eval_sub_data(self, sub_data, answer_map):

@@ -62,8 +62,13 @@ def test_patch_contains_tag_first_fix_and_removes_random_fallback() -> None:
     assert "def extract_final_answer" in text
     assert "Extract only a terminal single-letter answer marker" in text
     assert "Never turn an extraction failure into a random answer." in text
+    assert '+                raise RuntimeError("Judge evaluation failed:' in text
     added_lines = [line[1:] for line in text.splitlines() if line.startswith("+")]
     assert not any("randomly generate one" in line for line in added_lines)
+    assert not any("return False, \"Failed to predict after judge retries.\"" in line for line in added_lines)
+    upgrade = PATCH.with_name("lmms_eval_mmbench_fail_closed.patch").read_text()
+    assert '-                return False, "Failed to predict after judge retries."' in upgrade
+    assert '+                raise RuntimeError("Judge evaluation failed:' in upgrade
 
 
 def test_apply_script_uses_git_apply_and_is_idempotent() -> None:
@@ -73,3 +78,5 @@ def test_apply_script_uses_git_apply_and_is_idempotent() -> None:
     assert "patch --forward" not in text
     assert "def extract_final_answer" in text
     assert "terminal answer" in text
+    assert "FAIL_CLOSED_PATCH" in text
+    assert 'raise RuntimeError("Judge evaluation failed:' in text

@@ -16,9 +16,11 @@ import threading
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from .response_journal import ResponseJournal, validate_completion
 from .thinking_adapter import (
     VALID_MODES,
     apply_environment,
@@ -253,6 +255,7 @@ def replay_rows(
     seed: int | None,
     workers: int,
     timeout: float,
+    on_success=None,
 ) -> list[dict[str, Any]]:
     resolver = DatasetImageResolver(dataset, dataset_root)
     indices = list(row_indices) if row_indices is not None else list(range(1, len(rows) + 1))
@@ -284,6 +287,9 @@ def replay_rows(
         )
         choice = response.get("choices", [{}])[0]
         message = choice.get("message", {}) if isinstance(choice, dict) else {}
+        if context := os.environ.get("HW_EVAL_CONTEXT_LENGTH"):
+            validate_completion(message.get("content"), choice.get("finish_reason"), response.get("usage", {}),
+                                max_tokens, int(context))
         return {
             "dataset": dataset,
             "sample_id": sample_id,
@@ -313,7 +319,8 @@ def replay_rows(
         for future in as_completed(future_map):
             index = future_map[future]
             try:
-                indexed_results[index] = future.result()
+                result = future.result()
+                indexed_results[index] = result
             except Exception as exc:  # Keep a complete, auditable raw output.
                 item = source_items[index]
                 indexed_results[index] = {
@@ -329,6 +336,9 @@ def replay_rows(
                     "usage": {},
                     "error": f"{type(exc).__name__}: {exc}",
                 }
+            else:
+                if on_success is not None:
+                    on_success(result)
         results.extend(indexed_results[index] for index in sorted(indexed_results))
     return results
 
@@ -432,24 +442,38 @@ def main() -> None:
         if args.resume
         else {}
     )
-    pending_positions = [
-        index - 1 for index, sample_id in enumerate(sample_ids, start=1)
-        if sample_id not in completed
-    ]
-    retried = replay_rows(
-        [rows[position] for position in pending_positions],
-        row_indices=[position + 1 for position in pending_positions],
-        dataset=args.dataset,
-        dataset_root=Path(args.dataset_root).expanduser(),
-        api_base=args.api_base,
-        api_key=args.api_key,
-        model=args.model,
-        max_tokens=args.max_tokens,
-        temperature=args.temperature,
-        seed=args.seed,
-        workers=args.workers,
-        timeout=args.timeout,
-    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    journal_context = (ResponseJournal(output_path.with_suffix(".partial.jsonl"))
+                       if args.resume and os.environ.get("HW_EVAL_TEAM_PROJECT15") == "1" else nullcontext())
+    with journal_context as journal:
+        settings = {"max_new_tokens": args.max_tokens, "temperature": args.temperature, "seed": args.seed}
+        if journal is not None:
+            for sample in journal.records:
+                row = journal.get(sample)["response"]
+                if row["generation_config"] != settings or row["dataset"] != args.dataset or row["model"] != args.model:
+                    raise ValueError("incompatible replay journal")
+                validate_resume_protocol(row["thinking_protocol"], protocol_record())
+                completed.setdefault(sample[0], row)
+        pending_positions = [pos for pos, sample_id in enumerate(sample_ids) if sample_id not in completed]
+
+        def save_success(row):
+            journal.save((str(row["sample_id"]),), row, seed=args.seed, budget=args.max_tokens)
+
+        retried = replay_rows(
+            [rows[position] for position in pending_positions],
+            row_indices=[position + 1 for position in pending_positions],
+            dataset=args.dataset,
+            dataset_root=Path(args.dataset_root).expanduser(),
+            api_base=args.api_base,
+            api_key=args.api_key,
+            model=args.model,
+            max_tokens=args.max_tokens,
+            temperature=args.temperature,
+            seed=args.seed,
+            workers=args.workers,
+            timeout=args.timeout,
+            **({"on_success": save_success} if journal is not None else {}),
+        )
     results_by_id = {str(row["sample_id"]): row for row in retried}
     merged = [
         results_by_id.get(sample_id) or completed.get(sample_id)

@@ -18,9 +18,12 @@ The source runtime was an editable `lmms-eval` checkout with local fixes for
 MMBench judge URL construction and empty response handling. This repository
 also owns the tag-first MMBench extraction patch at
 `patches/lmms_eval_mmbench_tag_first.patch`; the canonical v1 runner applies it
-to the pinned external checkout before a judged run. These fixes are required
-for judged MMBench runs and do not affect the deterministic v2 four-task
-protocol.
+to the pinned external checkout before a judged run. The Project15 runner also
+requires the fail-closed MMBench judge: exhausted or malformed judge retries
+must stop evaluation rather than become an ordinary zero-scored answer. The
+apply script upgrades an existing tag-first checkout with
+`patches/lmms_eval_mmbench_fail_closed.patch`. These fixes are required for
+judged MMBench runs and do not affect the deterministic v2 four-task protocol.
 
 ## Recommended install
 
@@ -37,6 +40,12 @@ python -m pip install -e path/to/local/lmms-eval
 Use the `lmms-eval` commit above. If using a clean upstream checkout, apply the
 repository patch with `scripts/eval/apply_mmbench_patch.sh` before running
 judge-dependent tasks.
+
+For `project15-think-seed43`, install the DynaMath and MathVista scoring dependencies in the same environment:
+
+```bash
+python -m pip install 'math-verify[antlr4-13-2]==0.8.0' 'Levenshtein==0.27.3'
+```
 
 ## Environment variables
 

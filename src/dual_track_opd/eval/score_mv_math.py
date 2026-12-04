@@ -17,13 +17,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
+
+from .response_journal import ResponseJournal
 
 
 ANSWER_TAG_RE = re.compile(r"<answer>\s*(.*?)\s*</answer>", re.IGNORECASE | re.DOTALL)
@@ -255,6 +259,7 @@ def score_official_with_judge(
 ) -> list[dict[str, Any]]:
     """Score all MV-MATH types with an OpenAI-compatible LLM judge."""
 
+    team = os.environ.get("HW_EVAL_TEAM_PROJECT15") == "1"
     completed: dict[str, dict[str, Any]] = {}
     if resume_path is not None and resume_path.is_file():
         completed = {
@@ -262,8 +267,13 @@ def score_official_with_judge(
             for item in _read_jsonl(resume_path)
             if item.get("judge_verdict") is not None
         }
-        for item in completed.values():
-            item["judge_verdict"] = _coerce_judge_verdict(item.get("judge_verdict"))
+    journal_path = resume_path.with_suffix(".partial.jsonl") if team and resume_path else None
+    if journal_path is not None and journal_path.exists():
+        with ResponseJournal(journal_path) as journal:
+            for sample in journal.records:
+                completed.setdefault(sample[0], journal.get(sample)["response"])
+    for item in completed.values():
+        item["judge_verdict"] = _coerce_judge_verdict(item.get("judge_verdict"))
 
     pending: list[dict[str, Any]] = []
     prepared: list[dict[str, Any]] = []
@@ -283,6 +293,8 @@ def score_official_with_judge(
         }
         if sample_id in completed:
             item = dict(completed[sample_id])
+            if team and any(item.get(key) != value for key, value in base.items()):
+                raise ValueError(f"MV-MATH verdict input changed for sample {sample_id}")
             item.update({key: base[key] for key in ("sample_id", "answer_type", "question", "ground_truth", "prediction", "finish_reason")})
             prepared.append(item)
         else:
@@ -290,29 +302,37 @@ def score_official_with_judge(
 
     def judge_one(item: dict[str, Any]) -> dict[str, Any]:
         output = dict(item)
-        try:
-            content = _judge_request(
-                question=item["question"],
-                prediction=item["prediction"],
-                gold=item["ground_truth"],
-                answer_type=item["answer_type"],
-                judge_url=judge_url,
-                judge_model=judge_model,
-                judge_key=judge_key,
-                timeout=timeout,
-            )
-            verdict = _parse_judge_verdict(content, item["answer_type"])
-            output["judge_raw"] = content
-            output["judge_verdict"] = verdict
-        except (OSError, urllib.error.URLError, ValueError, KeyError, json.JSONDecodeError) as exc:
-            output["judge_error"] = f"{type(exc).__name__}: {exc}"
-            output["judge_verdict"] = None
+        for _ in range(3 if team else 1):
+            output.pop("judge_error", None)
+            try:
+                content = _judge_request(
+                    question=item["question"],
+                    prediction=item["prediction"],
+                    gold=item["ground_truth"],
+                    answer_type=item["answer_type"],
+                    judge_url=judge_url,
+                    judge_model=judge_model,
+                    judge_key=judge_key,
+                    timeout=timeout,
+                )
+                verdict = _parse_judge_verdict(content, item["answer_type"])
+                output["judge_raw"] = content
+                output["judge_verdict"] = verdict
+                if verdict is not None:
+                    break
+            except (OSError, urllib.error.URLError, ValueError, KeyError, json.JSONDecodeError) as exc:
+                output["judge_error"] = f"{type(exc).__name__}: {exc}"
+                output["judge_verdict"] = None
         return output
 
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+    journal_context = ResponseJournal(journal_path) if journal_path is not None else nullcontext()
+    with journal_context as journal, ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futures = [pool.submit(judge_one, item) for item in pending]
         for future in as_completed(futures):
-            prepared.append(future.result())
+            item = future.result()
+            if journal is not None and item["judge_verdict"] is not None:
+                journal.save((item["sample_id"],), item, seed=None, budget=None)
+            prepared.append(item)
 
     scored: list[dict[str, Any]] = []
     for item in prepared:
@@ -426,8 +446,13 @@ def _strict_summary(scored: list[dict[str, Any]]) -> dict[str, Any]:
     judge_unparsed = sum(item.get("judge_verdict") is None for item in scored)
     multi_rows = [item for item in scored if item.get("answer_type") == "multi-step"]
     completed_multi = [item for item in multi_rows if not item.get("completion_gated")]
-    completed_steps = sum(int(item["judge_verdict"][1]) for item in completed_multi)
-    completed_correct_steps = sum(int(item["judge_verdict"][0]) for item in completed_multi)
+    completed_verdicts = [
+        verdict
+        for item in completed_multi
+        if isinstance(verdict := item.get("judge_verdict"), tuple)
+    ]
+    completed_steps = sum(total for _, total in completed_verdicts)
+    completed_correct_steps = sum(correct for correct, _ in completed_verdicts)
     by_type: dict[str, dict[str, int]] = {}
     for item in scored:
         bucket = by_type.setdefault(str(item.get("answer_type", "unknown")), {"rows": 0, "correct": 0})
