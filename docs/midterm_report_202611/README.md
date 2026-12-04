@@ -9,7 +9,9 @@ outside this repository; link immutable external artifacts instead.
 
 ## Current comparison
 
-The [T1/T3 midterm comparison](t1_t3_midterm_comparison.md) contains the slide table and the percentage-point and relative changes for the matched `auto` avg@4 results.
+The [T1 Think seed-43 seven-task result](t1_grpo_think_seed43_results.md) is the current single-generation record: all seven full results and 48/48 shards passed automated validation. T2/T3 must use the same current default protocol before comparison.
+
+The [T1/T3 midterm comparison](t1_t3_midterm_comparison.md) is a historical slide table for matched `auto` avg@4 results. Its scores, including existing T2/T3 auto results, are not substitutes for the current Think seed-43 protocol and must not be mixed with it.
 
 ## Five claimable tasks
 
@@ -20,16 +22,15 @@ comments for pre-registration and status/evidence links, not large logs.
 
 | Task | Paradigm | Contract | Issue | Owner / reviewer | Status |
 | --- | --- | --- | --- | --- | --- |
-| T1 | Base + GRPO | [Task](retraining/t1_base_grpo.md) | Pending browser submission | Unassigned / TBD | [Training complete; six-of-seven interim B6 results](t1_grpo_b6_results.md) |
-| T2 | Base + RLSD/RLRT | [Task](retraining/t2_base_rlsd_rlrt.md) | Pending browser submission | Unassigned / TBD | Not started |
-| T3 | Base + ISO/MOPD + RLSD/RLRT | [Task](retraining/t3_base_iso_mopd_rlsd_rlrt.md) | Pending browser submission | Unassigned / TBD | Not started |
-| T4 | Base + ISO/MOPD | [Task](retraining/t4_base_iso_mopd.md) | Pending browser submission | Unassigned / TBD | Not started |
-| T5 | Base + SFT + GRPO | [Task](retraining/t5_base_sft_grpo.md) | Pending browser submission | Unassigned / TBD | Not started |
+| T1 | Base + GRPO | [Task](retraining/t1_base_grpo.md) | [#13](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/13) | Unassigned / TBD | [Think seed-43 seven-task results validated; independent review pending](t1_grpo_think_seed43_results.md) |
+| T2 | Base + RLSD/RLRT | [Task](retraining/t2_base_rlsd_rlrt.md) | [#14](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/14) | Unassigned / TBD | Current Think seed-43 evaluation required; old auto results do not qualify |
+| T3 | Base + ISO/MOPD + RLSD/RLRT | [Task](retraining/t3_base_iso_mopd_rlsd_rlrt.md) | [#15](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/15) | Unassigned / TBD | Current Think seed-43 evaluation required; old auto results do not qualify |
+| T4 | Base + ISO/MOPD | [Task](retraining/t4_base_iso_mopd.md) | [#16](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/16) | Unassigned / TBD | Not started |
+| T5 | Base + SFT + GRPO | [Task](retraining/t5_base_sft_grpo.md) | [#17](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/17) | Unassigned / TBD | Not started |
 
-The five Issues have not yet been submitted. The coordinator can create them
-without an API token or device code using the [browser creation guide](issue_creation.md).
-Until the five Issues are linked above, these task contracts are the canonical
-drafts; do not create duplicate Issues for the same paradigm.
+The five Issues have been created. Do not create duplicates. The
+[browser creation guide](issue_creation.md) remains available for checking the
+prefilled contract text, not for opening another set of Issues.
 
 `IOS` in the original request is normalized to `ISO`. Slash notation is not an
 arm definition: each owner must state whether `RLSD/RLRT` and `ISO/MOPD` mean
@@ -44,7 +45,7 @@ filename specified in their task. Required completion evidence includes:
 2. Actual data revisions, resolved filtering/mixture, and log-reconciled training volume.
 3. Code/backend revisions, complete resolved configs, seeds, hardware, and final checkpoints.
 4. Training and seven-task B6 smoke checks, final-run/export status, and external evidence.
-5. Seven complete avg@4 results with sample completeness and truncation counts/rates.
+5. Seven complete Think seed-43 single-generation results with sample completeness and truncation counts/rates; no avg@4.
 6. A compact report PR, independent review, and explicit blocked/invalid/incomplete outcomes.
 
 A launched job, finite loss, generated checkpoint, or zero runner exit code alone
@@ -123,8 +124,10 @@ filtering/sampling, epochs, rollout multiplicity, and optimizer steps.
 
 ## Current seven-task B6
 
-Use `scripts/eval/run_pinned_eval.sh --protocol b6-mixed` at the reviewed
-commit. The midterm B6 contains exactly:
+From latest upstream `main`, configure the checkpoint, run name, environment,
+judge, assets and output root in [the shared acceptance contract](retraining/task_acceptance.md),
+then run `scripts/eval/run_pinned_eval.sh` with no protocol, prompt-mode, or
+stage arguments. This selects `project15-think-seed43` B6 and exactly:
 
 | Stage | Tasks |
 | --- | --- |
@@ -132,24 +135,24 @@ commit. The midterm B6 contains exactly:
 | v1 no-judge | ReMI, ScienceQA, MindCube |
 | v1 judged | MMBench, MathVerse |
 
-All seven use four independent generations at temperature 1.0, seeds 42–45, and
-report mean avg@4, not pass@4. ReMI formal numbers use `remi_reeval.py --mode
-exact` with a complete 2,600-row denominator in every repeat. MMBench and
-MathVerse need judge/scorer provenance. Every result needs four repeat metrics,
-sample counts, truncation counts/rates, and external raw-output links.
+All seven use Think, one generation at temperature 1.0 and seed 43; this round
+does not use avg@4. The target server uses `generation_config=auto`, so the
+checkpoint supplies top-k/top-p. ReMI uses `remi_reeval.py --mode exact` with a
+complete 2,600-row denominator. MMBench and MathVerse need judge/scorer
+provenance and fail-closed judging. Every result needs complete sample counts,
+truncation counts/rates, and external raw-output links.
 
-Formal runs default to Think with run name `b6_midterm7_avg4_think`. Use a unique run
-name for each checkpoint and prompt mode. Run a seven-task
-smoke before full evaluation. DynaMath and ViewSpatial remain available in the
-independent historical v2 protocol but are not midterm B6. Historical six-task
-results are not equivalent to the new seven-task aggregate. Manifests record
-the requested set and reject incompatible resume directories.
+Use a unique run name per checkpoint and run the seven-task smoke before full.
+DynaMath and ViewSpatial are not midterm B6. Explicit `--stage b6 --stage
+complement` selects all 15 tasks; old auto/avg@4 and six-task results are not
+substitutes. Manifests record the requested set and reject incompatible resume
+directories.
 
 Full budgets, task versions, scorer rules, output locations, and Project15
 boundaries are in [the canonical protocol](../pinned_eval_protocols_20260916.md).
-T1 final-step-400 training is complete and its B6 evaluation is in progress; see
-the [six-of-seven interim results, MindCube per-seed table, and truncation audit](t1_grpo_b6_results.md).
-The [machine-readable per-seed ledger](t1_grpo_per_seed_results.csv) covers all
-completed B6/B15 primary metrics by seed and explicitly preserves incomplete
-MindCube seed states. The complete seven-task audit, independent review,
-immutable external artifact links, and the other training outcomes remain pending.
+T1 final-step-400 training and its current seven-task evaluation have completed;
+see [the Think seed-43 results and validity record](t1_grpo_think_seed43_results.md).
+The [old six-of-seven interim results](t1_grpo_b6_results.md) and
+[per-seed ledger](t1_grpo_per_seed_results.csv) remain historical auto/avg@4
+evidence, not current acceptance results. Independent reviewer sign-off and the
+other arms' current-protocol results remain pending.

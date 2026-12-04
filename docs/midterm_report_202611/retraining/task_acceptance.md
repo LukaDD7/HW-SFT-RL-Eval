@@ -74,48 +74,74 @@ config and logs.
 
 ## 4. Run smoke and then the seven-task B6
 
-Use the canonical HWEval entrypoint at the reviewed commit:
+Use the canonical HWEval entrypoint from the latest upstream `main`. With no
+protocol, prompt-mode, or stage arguments, it selects the shared seven-task
+Think seed-43 protocol:
 
 ```bash
 EVAL_CKPT=/path/to/immutable/checkpoint \
-EVAL_RUN_NAME=<arm_id>_<mode>_midterm7_avg4 \
+EVAL_RUN_NAME=<arm_id>_think_seed43_midterm7_model_defaults \
 HW_EVAL_ENV=/path/to/env \
+HW_JUDGE_MODEL=/path/to/Qwen3-VL-32B-Instruct \
+DTOPD_ASSET_ROOT=/path/to/benchmark/assets \
 DTOPD_EVAL_ROOT=/path/to/external/results \
-bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed --think-mode think
+bash scripts/eval/run_pinned_eval.sh
 ```
 
-Use `EVAL_SMOKE=1` with a distinct smoke output root or run name for the
-seven-task smoke first. Inspect real outputs and judge/scorer logs; only then
-start full evaluation. Do not use smoke metrics in the report's result table.
-Keep prompt mode, checkpoint, data assets, judge, and scoring configuration
-consistent across a comparison cohort. Any deviation requires a new run name
-and an explicit comparability note.
+This default is exactly `--protocol project15-think-seed43 --think-mode think
+--stage b6`. Do not set `EVAL_THINK_MODE` or `SFT_RL_THINK_MODE` to another
+mode. A checkout predating the unified default must use that explicit command;
+pin and report the actual commit either way.
 
-Required full B6 set and output locations:
+Use `EVAL_SMOKE=1` for the seven-task smoke first. It writes to the distinct
+`${EVAL_RUN_NAME}_smoke` directory. Inspect real outputs and judge/scorer logs;
+only then start full evaluation with the same inputs and without `EVAL_SMOKE`.
+Do not use smoke metrics in the report's result table. Keep prompt mode,
+checkpoint, data assets, judge, and scoring configuration consistent across a
+comparison cohort. Any deviation requires a new run name and an explicit
+comparability note. The default `--stage b6` excludes the eight complementary
+tasks; select all 15 only with explicit `--stage b6 --stage complement`.
 
-| Group | Benchmarks | Max new tokens | Scoring |
-| --- | --- | --- | --- |
-| v2 merged `${EVAL_RUN_NAME}` | GQA, MMMU-Pro | 8192, 16384 | deterministic tag/direct or tag-first |
-| v1 no-judge `${EVAL_RUN_NAME}_nojudge` | ReMI, ScienceQA, MindCube | 16384, 1024, 1024 | ReMI strict exact; deterministic MCQ |
-| v1 judged `${EVAL_RUN_NAME}_judged` | MMBench, MathVerse | 8192, 4096 | judged choice extraction; LLM judge |
+Required full B6 set and generation budgets:
 
-Every benchmark uses four independent generations at temperature 1.0 with seeds
-42–45 and reports the mean (avg@4), not pass@4. ReMI requires `--mode exact`,
-four complete replays, and 2,600 rows in every repeat. DynaMath and ViewSpatial
-are not midterm B6 rows; historical six-task aggregates are not substitutes.
+| Benchmark | Max new tokens | Expected samples | Scoring |
+| --- | ---: | ---: | --- |
+| MMMU-Pro | 32768 | 1730 | deterministic tag/direct |
+| MMBench | 16384 | 4329 | CircularEval with judged choice extraction |
+| ReMI | 32768 | 2600 | strict exact over the full denominator |
+| MathVerse | 16384 | 3940 | judged choice extraction |
+| GQA | 16384 | 12578 | deterministic tag/direct |
+| ScienceQA | 4096 | 2017 | deterministic final-choice extraction |
+| MindCube | 8192 | 21154 | deterministic final-choice extraction |
+
+Every benchmark uses Think mode and exactly one generation at temperature 1.0
+with seed 43. This round does not use avg@4. ReMI requires `--mode exact` and a
+single complete 2,600-row replay. DynaMath and ViewSpatial are not midterm B6
+rows; historical auto-mode, avg@4, or six-task aggregates are not substitutes.
 The independent v2 four-task protocol remains available but is not this B6.
 
-For every benchmark, provide four per-repeat metrics or a linked complete table,
-the mean, each repeat's completed/expected samples, truncation count/rate, judge
-or scorer identity, raw-output links, and a validity assessment. Record server
-prompt checks where applicable. A zero exit code without complete result files
-is a failure. High truncation, missing samples, judge failures, or changed task
-versions must be marked invalid or not capability-comparable, with rationale.
+The target server must use `--generation-config auto`, matching the previous
+evaluation entrypoint. Requests do not override `top_k` or `top_p`; the target
+checkpoint's `generation_config.json` supplies them. The run manifest must
+record `generation_config=auto` and the inherited `checkpoint_sampling_defaults`
+so reviewers can compare them with that checkpoint file. Do not replace these
+model defaults with vLLM's neutral defaults.
+
+For every benchmark, provide the seed-43 score, completed/expected samples,
+truncation count/rate, judge or scorer identity, raw-output links, and a validity
+assessment. Record server prompt checks where applicable. All outputs stay under
+`${DTOPD_EVAL_ROOT}/${EVAL_RUN_NAME}`: retain `run_manifest.json`,
+`summary.json`, `summary.csv`, `pipeline.jsonl`, the server prompt check, and
+per-shard evidence. Require `run_manifest.json.status=completed` and all seven
+complete results; a zero exit code without complete result files is a failure.
+High truncation, missing samples, judge failures, or changed task versions must
+be marked invalid or not capability-comparable, with rationale.
 
 ## 5. Report, review, and close
 
-- Complete `../report_template.md` for each concrete arm and link all three B6
-  output roots, ReMI aggregate, final checkpoint, resolved configs, and logs.
+- Complete `../report_template.md` for each concrete arm and link the B6 output
+  root, manifest and summary, ReMI strict-exact evidence, final checkpoint,
+  resolved configs, and external logs.
 - Include negative, blocked, incomplete, and invalid outcomes. Do not silently
   drop them or average incompatible historical and current protocols.
 - Open a PR targeting `docs/midterm-report-202611`; link it in the Issue.
