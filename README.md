@@ -9,7 +9,7 @@ are managed as Hugging Face assets.
 
 ## 中期 T1 / T2 / T3 结果
 
-2026 年 12 月 1 日汇总。T1 为 RL-only（Base + GRPO），T2 为 Base + RLSD/RLRT，T3 为 Base → ISO/MOPD → RLSD/RLRT。两表均使用 `auto` 评测的百分制成绩，当前对照采用 seed 43 单轮表。
+2026 年 12 月 1 日汇总。T1 为 RL-only（Base + GRPO），T2 为 Base + RLSD/RLRT，T3 为 Base → ISO/MOPD → RLSD/RLRT。**两表均为历史 `auto` 结果，不符合当前 Think seed 43 单次验收口径，不得与当前结果直接比较。** T1 当前结果见 [midterm 报告](https://github.com/LukaDD7/HW-SFT-RL-Eval/blob/docs/midterm-report-202611/docs/midterm_report_202611/t1_grpo_think_seed43_results.md)；T2/T3 必须按下方无协议参数默认命令重跑后才能进行同口径比较。
 
 - 综合 AVG 选 MMMU-Pro、MMBench，数学 AVG 选 ReMI、MathVerse，VQA AVG 选 GQA、MindCube。组内 benchmark 等权，三项综合 AVG 等权平均三个组均分。
 - 百分点差为 T3 − T1，相对提升为分差 ÷ T1 × 100%。所有均分和差值均按源分数计算，再显示两位小数。
@@ -73,11 +73,12 @@ The evaluation runtime also requires a pinned `lmms-eval` checkout. See
 
 | Protocol | Use case | Entry point |
 |---|---|---|
-| Midterm B6-mixed avg@4 | MMMU-Pro, MMBench, ReMI, MathVerse, GQA, ScienceQA, MindCube; four sampled generations | `scripts/eval/run_pinned_eval.sh --protocol b6-mixed` |
-| Project15 avg@4 | 15-task v1/offline suite, four sampled generations | `scripts/eval/run_pinned_eval.sh --protocol project15` |
-| Project15 complement avg@4 | Run the six Project15 tasks not covered by midterm B6: VQAv2, MV-MATH, MMSI-Bench, BLINK, MathVista, MMVet | `scripts/eval/run_pinned_eval.sh --protocol project15-complement` |
-| Project15 extension avg@4 | MMSI-Bench, BLINK, MV-MATH, MathVista and MMVet in Think mode | `scripts/eval/run_pinned_eval.sh --protocol project15-extension` |
-| Project15 Think seed43 | Team H200 protocol, one generation at temperature 1.0; `--stage b6` selects the midterm seven without the complement | `scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43 --think-mode think --stage b6` |
+| Project15 Think seed43 (default) | Seven-task B6, Think, one generation at temperature 1.0, seed 43, checkpoint top-k/top-p defaults | `scripts/eval/run_pinned_eval.sh` |
+| Historical midterm B6-mixed avg@4 | Same seven tasks under the old protocol, four sampled generations at seeds 42–45 | `scripts/eval/run_pinned_eval.sh --protocol b6-mixed` |
+| Historical Project15 avg@4 | 15-task v1/offline suite, four sampled generations | `scripts/eval/run_pinned_eval.sh --protocol project15` |
+| Historical Project15 complement avg@4 | Run the six Project15 tasks not covered by midterm B6: VQAv2, MV-MATH, MMSI-Bench, BLINK, MathVista, MMVet | `scripts/eval/run_pinned_eval.sh --protocol project15-complement` |
+| Historical Project15 extension avg@4 | MMSI-Bench, BLINK, MV-MATH, MathVista and MMVet in Think mode | `scripts/eval/run_pinned_eval.sh --protocol project15-extension` |
+| All 15 Think seed43 | Explicitly select both stages; one generation per task | `scripts/eval/run_pinned_eval.sh --stage b6 --stage complement` |
 | ReMI strict | Full 2,600-row denominator, task-aware extraction | `scripts/sft_rl/remi_reeval.py --mode exact` |
 | MV-MATH strict | Completed-answer gate over judge sidecar | `python -m dual_track_opd.eval.score_mv_math --mode strict` |
 
@@ -93,6 +94,28 @@ repository's `AGENTS.md`, direct evaluation requests to this checkout's
 `AGENTS.md` and evaluation skill. [Agent instructions](AGENTS.md)
 
 For a new team evaluation on eight H200s, use the [Project15 Think seed 43 protocol](docs/project15_think_seed43.md).
+The no-argument default is exactly `--protocol project15-think-seed43
+--think-mode think --stage b6`: seven tasks, seed 43, one generation at
+temperature 1.0, `generation_config=auto`, and checkpoint top-k/top-p defaults.
+Do not pass avg@4 or seeds 42–45 for this protocol. Configure the required paths,
+then run smoke and full:
+
+```bash
+export EVAL_CKPT=/path/to/immutable/checkpoint
+export EVAL_RUN_NAME=my_model_think_seed43
+export HW_EVAL_ENV=/path/to/env
+export HW_JUDGE_MODEL=/path/to/Qwen3-VL-32B-Instruct
+export DTOPD_ASSET_ROOT=/path/to/benchmark/assets
+export DTOPD_EVAL_ROOT=/path/to/external/results
+EVAL_PLAN_ONLY=1 bash scripts/eval/run_pinned_eval.sh
+EVAL_SMOKE=1 bash scripts/eval/run_pinned_eval.sh
+# Inspect the real smoke outputs and scorer/judge logs first.
+bash scripts/eval/run_pinned_eval.sh
+```
+
+The plan must show seven benchmarks, 48 shards, seed 43, `repeat_count=1`, and
+`temperature=1.0`. An inherited non-Think `EVAL_THINK_MODE` or
+`SFT_RL_THINK_MODE` is rejected rather than silently changing the protocol.
 
 The historical avg@4 protocols use `repeat_count=4` and `sampling_temperature=1.0`.
 The reported primary value is the mean of four independent repeat metrics. This
@@ -115,9 +138,10 @@ comparison arms as B6. For compute reuse, pair a B6 mode-specific run with
 Project15 run name. `auto` remains the historical native-prompt protocol and
 must not be mixed with explicit think/no-think comparisons.
 
-### Prompt modes
+### Historical avg@4 prompt modes
 
-The B6 adapter supports three prompt modes with the same avg@4 aggregation.
+The historical B6-mixed adapter supports three prompt modes with the same avg@4
+aggregation. These are not the current Project15 Think seed-43 default.
 
 | Mode | Prompt |
 |---|---|
@@ -140,9 +164,9 @@ pinned lmms backend's historical 4096-token clamp, including in `auto` mode.
 The total server context remains 65536 tokens, including image/prompt tokens.
 
 With the environment and asset paths configured as described in
-[environment/KEY_VERSIONS.md](environment/KEY_VERSIONS.md), select a mode through
-the canonical entrypoint. New midterm B6 and Project15 extension runs default
-to `think`:
+[environment/KEY_VERSIONS.md](environment/KEY_VERSIONS.md), reproduce historical
+B6-mixed avg@4 by explicitly selecting its protocol. Historical B6-mixed and
+Project15 extension runs default to `think` within those protocols:
 
 ```bash
 EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_model_think_avg4 \

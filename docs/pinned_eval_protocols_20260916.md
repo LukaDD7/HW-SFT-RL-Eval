@@ -6,25 +6,30 @@ files retain their original six-task semantics.
 
 ## Canonical entrypoint
 
-Use `scripts/eval/run_pinned_eval.sh` for both pinned protocols:
+Use `scripts/eval/run_pinned_eval.sh` for every pinned protocol. Latest `main`
+defaults to the current seven-task Think seed-43 B6 when no protocol,
+prompt-mode, or stage argument is supplied:
 
 ```bash
 EVAL_CKPT=/path/to/model \
 EVAL_RUN_NAME=my_run \
 HW_EVAL_ENV=/path/to/env \
-bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed
+HW_JUDGE_MODEL=/path/to/Qwen3-VL-32B-Instruct \
+DTOPD_ASSET_ROOT=/path/to/benchmark/assets \
+DTOPD_EVAL_ROOT=/path/to/external/results \
+bash scripts/eval/run_pinned_eval.sh
 ```
 
-or:
+This is exactly `--protocol project15-think-seed43 --think-mode think --stage
+b6`. Every benchmark uses one generation at temperature 1.0 and seed 43. The
+service uses `generation_config=auto`; requests do not override checkpoint
+`top_k/top_p`. Explicit `--stage b6 --stage complement` selects all 15 tasks.
+See [Project15 Think seed 43](project15_think_seed43.md) for the frozen budgets,
+assets, and scoring.
 
-```bash
-EVAL_CKPT=/path/to/model \
-EVAL_RUN_NAME=my_run \
-HW_EVAL_ENV=/path/to/env \
-bash scripts/eval/run_pinned_eval.sh --protocol project15
-```
-
-The protocol argument is mandatory. There is no default protocol.
+The historical avg@4 protocols remain available only through explicit selection,
+for example `--protocol b6-mixed` or `--protocol project15`. Do not set a
+non-Think `EVAL_THINK_MODE`/`SFT_RL_THINK_MODE` when using the default.
 
 ## Output roots and resume
 
@@ -40,7 +45,7 @@ export DTOPD_EVAL_ROOT=/path/to/clean-output-root
 `run_pinned_eval.sh` rejects `DTOPD_EVAL_ROOT` values containing `}` so a
 copy-pasted brace cannot silently create another output directory.
 
-## B6-mixed
+## B6-mixed (historical avg@4)
 
 For the 2026-11 midterm, B6-mixed contains exactly seven benchmarks:
 

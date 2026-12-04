@@ -62,18 +62,38 @@ def test_b6_stage_selection_reaches_the_frozen_plan(tmp_path):
     with pytest.raises(ValueError, match="selected"):
         team.select_stages(protocol, ["other"])
 
-    result = subprocess.run([
-        "bash", str(team.REPO / "scripts/eval/run_pinned_eval.sh"),
-        "--protocol", "project15-think-seed43", "--think-mode", "think", "--stage", "b6",
-    ], env=os.environ | {"EVAL_PLAN_ONLY": "1", "HW_EVAL_ENV": str(Path(sys.executable).parent.parent)},
-        capture_output=True, text=True, timeout=30, check=False)
+
+def run_pinned_plan(arguments=()):
+    env = os.environ | {"EVAL_PLAN_ONLY": "1", "HW_EVAL_ENV": str(Path(sys.executable).parent.parent)}
+    for key in ("EVAL_THINK_MODE", "SFT_RL_THINK_MODE"):
+        env.pop(key, None)
+    result = subprocess.run(
+        ["bash", str(team.REPO / "scripts/eval/run_pinned_eval.sh"), *arguments],
+        env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
     assert result.returncode == 0, result.stdout + result.stderr
-    printed = json.loads(result.stdout)
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("arguments", [(), ("--protocol", "project15-think-seed43")])
+def test_default_entrypoint_is_seven_task_think_seed43_single(arguments):
+    printed = run_pinned_plan(arguments)
+    assert printed["protocol"] == "project15-think-seed43-v1"
     assert printed["stages"] == ["b6"]
     assert (printed["seed"], printed["repeat_count"], printed["temperature"]) == (43, 1, 1.0)
+    assert len(printed["jobs"]) == 48
     assert list(dict.fromkeys(job["benchmark"] for job in printed["jobs"])) == [
         "mmmu_pro", "mmbench", "remi", "mathverse", "gqa", "scienceqa", "mindcube",
     ]
+
+
+def test_explicit_stages_select_all_project15_tasks():
+    printed = run_pinned_plan((
+        "--protocol", "project15-think-seed43", "--stage", "b6", "--stage", "complement",
+    ))
+    assert printed["stages"] == ["b6", "complement"]
+    assert len(set(job["benchmark"] for job in printed["jobs"])) == 15
+    assert (printed["seed"], printed["repeat_count"], printed["temperature"]) == (43, 1, 1.0)
 
 
 def test_mmbench_malformed_judge_replies_cannot_become_a_score(tmp_path):
