@@ -285,7 +285,8 @@ def test_canonical_b6_executes_seven_task_routing(tmp_path: Path) -> None:
     env["EVAL_V2_PARALLEL"] = "0"
     env["HW_EVAL_ROOT"] = str(tmp_path / "old-checkout")
     result = subprocess.run(
-        ["/bin/bash", str(ROOT / "scripts/eval/run_pinned_eval.sh")], cwd=tmp_path, env=env,
+        ["/bin/bash", str(ROOT / "scripts/eval/run_pinned_eval.sh"), "--protocol", "b6-mixed"],
+        cwd=tmp_path, env=env,
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr

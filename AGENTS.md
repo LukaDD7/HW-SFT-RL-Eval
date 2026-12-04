@@ -56,13 +56,17 @@ Before declaring completion:
 
 ## Evaluation-specific rules
 
-For a new formal HW SFT/RL evaluation, default to the shared seven-task
-`b6-mixed` protocol in `think` mode. Use `scripts/eval/run_pinned_eval.sh` from
-the synced HWEval checkout. For evaluation launched from a training repository,
-`HW_EVAL_ROOT` identifies that checkout and `EVAL_CKPT` identifies the exported
-Hugging Face checkpoint. Pass `--think-mode think` for a generic evaluation
-request. Run smoke first and then full on the allocated GPUs. Select the
-`project15-extension` profile in Think mode when the comparison includes B15.
+For a new formal HW SFT/RL evaluation, use latest upstream `main` and run
+`scripts/eval/run_pinned_eval.sh` without protocol, prompt-mode, or stage
+arguments. The default is seven-task `project15-think-seed43`: Think, seed 43,
+one generation at temperature 1.0, and checkpoint-default top-k/top-p through
+`generation_config=auto`. Set the checkpoint, run name, environment, judge,
+asset, and output environment variables documented in
+`docs/project15_think_seed43.md`. Run smoke first and then full on the allocated
+GPUs. Historical `b6-mixed` avg@4 and all 15 tasks require explicit protocol and
+stage selection; do not mix them into the current comparison. Select the
+historical `project15-extension` profile only for an explicitly requested B15
+comparison.
 
 Use `.agents/skills/hw-eval-operations/SKILL.md` for benchmark work. In
 particular:

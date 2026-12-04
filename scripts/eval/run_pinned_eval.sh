@@ -9,6 +9,11 @@ usage() {
   cat <<'EOF'
 Usage:
   EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_run HW_EVAL_ENV=/path/to/env \
+  HW_JUDGE_MODEL=/path/to/judge DTOPD_ASSET_ROOT=/path/to/assets \
+  DTOPD_EVAL_ROOT=/path/to/results \
+    bash scripts/eval/run_pinned_eval.sh
+
+  EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_run HW_EVAL_ENV=/path/to/env \
     bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed
 
   EVAL_CKPT=/path/to/model EVAL_RUN_NAME=my_run HW_EVAL_ENV=/path/to/env \
@@ -25,17 +30,18 @@ Usage:
       --think-mode think --stage b6
 
 Protocols:
-  b6-mixed   Default. Midterm seven: v2 GQA/MMMU-Pro + v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse
-  project15  15-task Project15 v1/offline suite
+  project15-think-seed43  Default. Team H200 protocol: Think, seed 43, one generation
+  b6-mixed   Historical midterm seven: avg@4 with seeds 42-45
+  project15  Historical 15-task Project15 v1/offline avg@4 suite
   project15-complement  6 Project15 tasks not covered by the midterm B6
   project15-extension  5 selected tasks, excluding VQA-v2; results stay outside B6
-  project15-think-seed43  Team H200 protocol: midterm seven, then eight complementary tasks
 
 Prompt adapter:
   --think-mode auto|think|no-think
   Default: EVAL_THINK_MODE, then SFT_RL_THINK_MODE, then think for B6/extension.
   project15-think-seed43 requires think. Set EVAL_PLAN_ONLY=1 for its task plan.
-  --stage b6|complement selects one stage and may be repeated; default: both.
+  --stage b6|complement selects one stage and may be repeated; default: b6.
+  Select all 15 explicitly with --stage b6 --stage complement.
   Stage selection is supported only by project15-think-seed43.
   The historical project15 and project15-complement protocols default to auto.
   Think uses the Open-MOPD prompt. B6 and Project15 support think/no-think
@@ -49,7 +55,7 @@ GPU allocation for b6-mixed and project15-extension:
 EOF
 }
 
-protocol="b6-mixed"
+protocol="project15-think-seed43"
 think_mode="${EVAL_THINK_MODE:-${SFT_RL_THINK_MODE:-}}"
 stages=()
 
@@ -109,6 +115,9 @@ export PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}"
 
 if [[ "$protocol" == "project15-think-seed43" ]]; then
   [[ "$think_mode" == think ]] || { echo "FATAL: project15-think-seed43 requires Think mode" >&2; exit 2; }
+  if [[ ${#stages[@]} -eq 0 ]]; then
+    stages=(--stage b6)
+  fi
   exec "${PY}" -m dual_track_opd.eval.team_project15 "${stages[@]}"
 fi
 

@@ -6,21 +6,21 @@
 EVAL_CKPT=/path/to/model \
 EVAL_RUN_NAME=my_run \
 HW_EVAL_ENV=/path/to/env \
-bash scripts/eval/run_pinned_eval.sh --protocol b6-mixed
+HW_JUDGE_MODEL=/path/to/judge \
+DTOPD_ASSET_ROOT=/path/to/assets \
+DTOPD_EVAL_ROOT=/path/to/results \
+bash scripts/eval/run_pinned_eval.sh
 ```
 
-or:
+The default is the seven-task `project15-think-seed43` B6: Think, seed 43,
+one generation at temperature 1.0, and checkpoint top-k/top-p defaults. Run
+`EVAL_SMOKE=1` first, then full. See `docs/project15_think_seed43.md` for assets,
+budgets, and all-15-task selection.
 
-```bash
-EVAL_CKPT=/path/to/model \
-EVAL_RUN_NAME=my_run \
-HW_EVAL_ENV=/path/to/env \
-bash scripts/eval/run_pinned_eval.sh --protocol project15
-```
-
-`b6-mixed` runs v2 GQA/DynaMath/ViewSpatial/MMMU-Pro and v1 ReMI/MMBench.
-`project15` runs the full 15-task Project15 v1/offline suite. Both protocols
-run four independent sampled generations at temperature 1.0 and report avg@4.
+Historical protocols require explicit selection. `b6-mixed` runs v2 GQA/MMMU-Pro
+and v1 ReMI/ScienceQA/MindCube/MMBench/MathVerse. `project15` runs the full
+15-task v1/offline suite. Both run four independent sampled generations at
+temperature 1.0 and report avg@4; do not substitute them for the current default.
 
 The v1 wrapper applies the repository-owned MMBench tag-first patch to the
 pinned external `lmms-eval` checkout before starting the judge stage.

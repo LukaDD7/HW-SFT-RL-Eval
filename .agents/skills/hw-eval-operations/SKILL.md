@@ -34,20 +34,24 @@ the comparison. A separate training repository supplies its exported Hugging
 Face checkpoint through `EVAL_CKPT`. Run from that repository with
 `HW_EVAL_ROOT`, `HW_EVAL_ENV`, the local assets and the judge already configured.
 
+Configure `EVAL_CKPT`, `EVAL_RUN_NAME`, `HW_JUDGE_MODEL`, `DTOPD_ASSET_ROOT`,
+and `DTOPD_EVAL_ROOT` as in `docs/project15_think_seed43.md`, then leave the
+protocol, prompt-mode, and stage arguments unset:
+
 ```bash
-EVAL_SMOKE=1 bash "$HW_EVAL_ROOT/scripts/eval/run_pinned_eval.sh" --protocol b6-mixed --think-mode think
-bash "$HW_EVAL_ROOT/scripts/eval/run_pinned_eval.sh" --protocol b6-mixed --think-mode think
+EVAL_SMOKE=1 bash "$HW_EVAL_ROOT/scripts/eval/run_pinned_eval.sh"
+bash "$HW_EVAL_ROOT/scripts/eval/run_pinned_eval.sh"
 ```
 
 Run the full command after inspecting the seven-task smoke results. New formal
 B6 uses GQA, MMMU-Pro, ReMI, ScienceQA, MindCube, MMBench and MathVerse in Think
-mode at temperature 1.0 with four repeats, seeds 42–45. Use a separate run name
-per checkpoint and mode. The runner reads the local GPU allocation. On eight
-cards, B6 uses eight generation GPUs for v2 and seven generation GPUs plus
-one judge for v1. For B15 use `--protocol project15-extension --think-mode think`
-with its own smoke and output groups. Choose another mode for an explicitly
-requested comparison or to reproduce a historical run. Record the HWEval
-commit in the evaluation provenance.
+mode at temperature 1.0 with one generation at seed 43. The service uses
+`generation_config=auto`, preserving checkpoint top-k/top-p defaults. Use a
+separate run name per checkpoint. On eight H200s, each stage uses all eight for
+the target model, then releases them and uses all eight for judging. Explicit
+`--stage b6 --stage complement` selects all 15 tasks. Historical avg@4 protocols
+remain available only through explicit selection. Record the HWEval commit and
+checkpoint sampling defaults in the evaluation provenance.
 
 ## Protocols
 
