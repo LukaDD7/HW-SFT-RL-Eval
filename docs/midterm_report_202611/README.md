@@ -9,7 +9,9 @@ outside this repository; link immutable external artifacts instead.
 
 ## Current comparison
 
-The [T1 Think seed-43 seven-task result](t1_grpo_think_seed43_results.md) is the current single-generation record: all seven full results and 48/48 shards passed automated validation. T2/T3 must use the same current default protocol before comparison.
+T1, T3, T5, and T6 have full results under the current seven-task, single-generation Think seed-43 protocol. The three-category table uses two benchmarks per category and records how ReMI eligibility affects acceptance. [Current comparison](t3_baseline_think_seed43_comparison.md)
+
+The T1 validation record covers all seven full results and 48/48 shards. [T1 Think seed-43 result](t1_grpo_think_seed43_results.md)
 
 The [T1/T3 midterm comparison](t1_t3_midterm_comparison.md) is a historical slide table for matched `auto` avg@4 results. Its scores, including existing T2/T3 auto results, are not substitutes for the current Think seed-43 protocol and must not be mixed with it.
 
