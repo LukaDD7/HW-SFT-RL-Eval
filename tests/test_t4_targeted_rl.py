@@ -1,0 +1,102 @@
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import json
+
+import pytest
+import yaml
+
+from dual_track_opd.training.t4_reward import compute_score
+
+
+@pytest.mark.parametrize(
+    "response, mode, gold, expected",
+    [
+        ("<think>Reasoning</think><answer>(C)</answer>", "choice", "C", 1.0),
+        ("<answer>A or C</answer>", "choice", "C", 0.0),
+        ("<think>C</think>", "choice", "C", 0.0),
+        ("<answer>C", "choice", "C", 0.0),
+        ("<answer>C</answer><answer>B</answer>", "choice", "B", 0.0),
+        ("<answer>C</answer> or A", "choice", "C", 0.0),
+        ("<answer>No</answer>", "boolean", "false", 1.0),
+        ("<answer>-42</answer>", "math", "42", 0.0),
+        ("<answer>5 or 6</answer>", "math", "5", 0.0),
+        ("<answer>0.125</answer>", "math", "0.1250", 1.0),
+    ],
+)
+def test_t4_reward(response, mode, gold, expected):
+    reward = compute_score("t4_math", response, gold, {"reward_type": mode})
+    assert reward["score"] == reward["acc"] == expected
+
+
+def test_equivalent_fraction_in_verl_reward_thread():
+    pytest.importorskip("math_verify")
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(compute_score, "t4_math", "<answer>0.125</answer>",
+                             r"\frac{1}{8}", {"reward_type": "math"})
+        assert future.result()["acc"] == 1
+
+
+def test_exclusion_uses_question_without_choices_and_decoded_pixels():
+    pytest.importorskip("pyarrow")
+    image = pytest.importorskip("PIL.Image")
+    from dual_track_opd.training.t4_exclusions import Exclusions, image_keys, question_key
+
+    original = "<image>\nQuestion: Which number is written next to the small triangle at the left?"
+    first = question_key(original + "\nA. 1\nB. 2")
+    second = question_key(original + "\nA. 8\nB. 9")
+    source = image.new("RGB", (32, 32), "gray")
+    png = BytesIO()
+    bmp = BytesIO()
+    source.save(png, format="PNG")
+    source.save(bmp, format="BMP")
+    hashes = image_keys(png.getvalue())
+    exclusion = Exclusions()
+    exclusion.add(first, [hashes])
+    assert exclusion.match(second, []) == "question"
+    assert exclusion.match("other text", [image_keys(bmp.getvalue())]) == "image"
+    payload, pixels, near = hashes
+    assert exclusion.match("other text", [(b"other", b"other", near ^ 5)]) == "near_image"
+
+
+def test_recipe_and_overrides_keep_dapo_active_only_on_v1(tmp_path):
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("PIL")
+    from dual_track_opd.training.t4_launch import RECIPE, overrides
+
+    recipe = yaml.safe_load(RECIPE.read_text())
+    totals = {name: sum(sum(groups.values()) for groups in source.values())
+              for name, source in recipe["data"]["quotas"].items()}
+    assert totals == {"math": 8000, "comprehensive": 7000}
+    files = {"train": ["/tmp/targeted train.parquet"], "validation": ["/tmp/validation.parquet"]}
+    dapo = overrides(recipe["training"], files, tmp_path, tmp_path, "full", "dapo", 8)
+    grpo = overrides(recipe["training"], files, tmp_path, tmp_path, "full", "grpo", 8)
+    assert "trainer.use_v1=true" in dapo and "algorithm.filter_groups.enable=true" in dapo
+    assert "trainer.use_v1=false" in grpo and "algorithm.filter_groups.enable=false" in grpo
+    assert 'data.train_files=["/tmp/targeted train.parquet"]' in dapo
+    assert "trainer.total_training_steps=300" in dapo
+
+
+def test_data_reuse_binds_policy_and_shards_without_binding_training_hyperparameters(tmp_path):
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("PIL")
+    from dual_track_opd.training.t4_data import data_policy_sha256
+    from dual_track_opd.training.t4_exclusions import file_sha256
+    from dual_track_opd.training.t4_launch import checked_files
+
+    recipe_path = tmp_path / "recipe.yaml"
+    recipe = {"data": {"seed": 1}, "training": {"learning_rate": 1.0}}
+    manifest = {"version": "t4-targeted-rl-v1", "data_policy_sha256": data_policy_sha256(recipe["data"])}
+    for split in ("train", "validation"):
+        path = tmp_path / f"{split}.parquet"
+        path.write_bytes(split.encode())
+        manifest[split] = {"rows": 1, "files": [{"path": path.name, "rows": 1, "sha256": file_sha256(path)}]}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+
+    recipe["training"]["learning_rate"] = 0.25
+    recipe_path.write_text(yaml.safe_dump(recipe))
+    assert sorted(checked_files(tmp_path, recipe_path)[0]) == ["train", "validation"]
+
+    recipe["data"]["seed"] = 2
+    recipe_path.write_text(yaml.safe_dump(recipe))
+    with pytest.raises(ValueError, match="data policy"):
+        checked_files(tmp_path, recipe_path)
