@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -14,6 +15,7 @@ from importlib.util import find_spec
 
 import yaml
 
+from . import t4_checkpoints
 from .t4_data import RECIPE, data_policy_sha256
 from .t4_exclusions import file_sha256
 
@@ -42,7 +44,7 @@ def checked_files(data: Path, recipe: Path):
     return found, file_sha256(manifest_path)
 
 
-def checkpoint_record(checkpoint: Path, *, digest=False):
+def checkpoint_record(checkpoint: Path, *, digest=False, verify_tensors=False):
     config = json.loads((checkpoint / "config.json").read_text())
     if config.get("model_type") != "qwen3_vl":
         raise ValueError(f"Expected a Qwen3-VL HF export: {checkpoint}")
@@ -66,7 +68,7 @@ def checkpoint_record(checkpoint: Path, *, digest=False):
             raise ValueError(f"Incomplete HF shard set: {checkpoint / name}")
     files = sorted({checkpoint / name for name in weights} | set(checkpoint.glob("*.json"))
                    | set(checkpoint.glob("*.jinja")) | set(checkpoint.glob("*.txt")))
-    if digest:
+    if digest or verify_tensors:
         from safetensors import safe_open
 
         for name in weights:
@@ -77,7 +79,7 @@ def checkpoint_record(checkpoint: Path, *, digest=False):
     return {"path": str(checkpoint), "files": {p.name: file_sha256(p) if digest else p.stat().st_size for p in files}}
 
 
-def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, checkpoint_dir=None):
+def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, checkpoint_dir=None, rolling=False):
     phase = recipe[mode]
     values = {
         "algorithm.adv_estimator": "grpo",
@@ -151,7 +153,7 @@ def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, check
         "trainer.total_epochs": 16,
         "trainer.total_training_steps": phase["steps"],
         "trainer.save_freq": phase["save_every"],
-        "trainer.max_actor_ckpt_to_keep": 2,
+        "trainer.max_actor_ckpt_to_keep": None if rolling else 2,
         "trainer.test_freq": phase["validate_every"],
         "trainer.val_before_train": True,
         "trainer.resume_mode": "auto",
@@ -207,14 +209,22 @@ def inspect_inputs(files, checkpoint, resolved):
             raise ValueError(f"No usable prompts in {split}")
 
 
-def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus):
+def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus, *, rolling=False):
     import torch
 
     if torch.cuda.device_count() != gpus:
         raise ValueError(f"Expected {gpus} visible GPUs, found {torch.cuda.device_count()}")
     output.mkdir(parents=True, exist_ok=True)
-    with (output / ".lock").open("w") as lock:
+    with ExitStack() as stack:
+        lock = stack.enter_context((output / ".lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        trainer = yaml.safe_load(resolved)["trainer"]
+        checkpoint_dir = Path(trainer["default_local_dir"])
+        requested = trainer["total_training_steps"]
+        if rolling:
+            checkpoint_dir.mkdir(parents=True, exist_ok=True)
+            disk_lock = stack.enter_context((checkpoint_dir / ".training.lock").open("a"))
+            fcntl.flock(disk_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         receipt = output / "launch.json"
         identity = {"argv": command, "checkpoint": checkpoint_record(checkpoint, digest=True),
                     "manifest_sha256": manifest_sha, "verifier_sha256": file_sha256(REWARD),
@@ -224,6 +234,18 @@ def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus):
             raise ValueError(f"Resume inputs changed. Choose a fresh run directory: {output}")
         if (output / "completed.json").exists():
             raise ValueError(f"Training already completed: {output}")
+        if rolling:
+            owner = checkpoint_dir / "run.json"
+            run = {"output": str(output), "manifest_sha256": manifest_sha}
+            if owner.is_file():
+                if json.loads(owner.read_text()) != run:
+                    raise ValueError(f"Checkpoint directory belongs to another run: {checkpoint_dir}")
+            else:
+                if any(path.name != ".training.lock" for path in checkpoint_dir.iterdir()):
+                    raise ValueError(f"Expected a new rolling checkpoint directory: {checkpoint_dir}")
+                t4_checkpoints.write_json(owner, run)
+            resumed = t4_checkpoints.prepare_resume(checkpoint_dir, gpus)
+            print(f"Resume checkpoint step: {resumed}", flush=True)
         temp = receipt.with_suffix(".tmp")
         temp.write_text(json.dumps(identity, indent=2) + "\n")
         temp.replace(receipt)
@@ -232,10 +254,16 @@ def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus):
         print(f"Training log: {log}", flush=True)
         with log.open("a") as stream:
             subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
-        trainer = yaml.safe_load(resolved)["trainer"]
-        requested = trainer["total_training_steps"]
-        exported = Path(trainer["default_local_dir"]) / f"global_step_{requested}" / "actor" / "huggingface"
-        record = checkpoint_record(exported)
+        folder = checkpoint_dir / f"global_step_{requested}"
+        exported = folder / "actor" / "huggingface"
+        if rolling:
+            if t4_checkpoints.latest_step(checkpoint_dir) != requested:
+                raise ValueError(f"Training did not publish the final checkpoint at step {requested}")
+            record = t4_checkpoints.verify_checkpoint(folder, gpus)
+            if trainer["experiment_name"] == "dapo_full" and not t4_checkpoints.best_validation(checkpoint_dir):
+                raise ValueError(f"Training did not record a validation-best checkpoint: {checkpoint_dir}")
+        else:
+            record = checkpoint_record(exported)
         completed = output / "completed.json"
         temp = completed.with_suffix(".tmp")
         temp.write_text(json.dumps({"step": requested, "export": record}, indent=2) + "\n")
@@ -249,6 +277,8 @@ def main():
     for name in ("data", "checkpoint", "run-root"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--checkpoint-root", type=Path, help="Persistent output for training checkpoints")
+    parser.add_argument("--rolling-checkpoints", action="store_true",
+                        help="Write serialized FSDP saves with project-volume latest/best retention")
     parser.add_argument("--mode", choices=("smoke", "full"), default="smoke")
     parser.add_argument("--algorithm", choices=("dapo", "grpo"), default="dapo")
     parser.add_argument("--gpus", type=int, default=8)
@@ -259,6 +289,13 @@ def main():
     recipe = yaml.safe_load(args.recipe.read_text())["training"]
     if args.gpus <= 0 or recipe[args.mode]["batch"] % args.gpus:
         parser.error("The number of GPUs must divide the prompt batch")
+    if args.rolling_checkpoints:
+        if args.algorithm != "dapo" or args.checkpoint_root is None:
+            parser.error("Rolling checkpoints require DAPO and --checkpoint-root")
+        save_every = recipe[args.mode]["save_every"]
+        validate_every = recipe[args.mode]["validate_every"]
+        if save_every <= 0 or validate_every <= 0 or validate_every % save_every:
+            parser.error("Every validation step must also save a rolling checkpoint")
     checkpoint = args.checkpoint.resolve()
     checkpoint_record(checkpoint)
     files, manifest_sha = checked_files(args.data.resolve(), args.recipe)
@@ -267,11 +304,21 @@ def main():
     checkpoint_dir = args.checkpoint_root.resolve() / phase / "checkpoints" if args.checkpoint_root else None
     command = [sys.executable, "-m", "verl.trainer.main_ppo"]
     command += overrides(recipe, files, checkpoint, output, args.mode, args.algorithm, args.gpus,
-                         checkpoint_dir=checkpoint_dir)
+                         checkpoint_dir=checkpoint_dir, rolling=args.rolling_checkpoints)
     env = training_environment()
+    if args.rolling_checkpoints:
+        verl_source = find_spec("verl")
+        if verl_source is None or verl_source.origin is None:
+            parser.error("Rolling checkpoints require the pinned veRL checkout")
+        overlay = t4_checkpoints.prepare_backend(
+            Path(verl_source.origin).resolve().parent, args.run_root.resolve(),
+            REPO / "patches" / "verl_t4_project_checkpoints.patch",
+        )
+        env["PYTHONPATH"] = os.pathsep.join((str(overlay), env["PYTHONPATH"]))
     resolved = compose(command, env)
     if args.execute:
-        print(execute(command, env, output, checkpoint, manifest_sha, resolved, args.gpus))
+        print(execute(command, env, output, checkpoint, manifest_sha, resolved, args.gpus,
+                      rolling=args.rolling_checkpoints))
     elif args.inspect:
         os.environ.update({key: env[key] for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_DATASETS_OFFLINE")})
         inspect_inputs(files, checkpoint, resolved)

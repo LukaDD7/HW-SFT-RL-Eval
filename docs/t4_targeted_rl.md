@@ -88,3 +88,18 @@ EVAL_RUN_NAME=t4_targeted_rl_step300 \
 
 启智 worker 按提交任务所属的项目挂载项目盘。提交前把 T4 导出放到 worker 能读取的存储，并核对配置和全部权重分片。训练日志和完成回执写在 `--run-root`。如果用户盘空间有限，为 smoke、全量和后续恢复提供同一个 `--checkpoint-root`，指向任务所属的项目盘。正式评测读取 `completed.json` 中的 `export.path`。
 全量每 5 步保存一次续训状态，以便在临时保留的 worker 上积累可恢复的训练进度。
+
+## 项目盘滚动检查点
+
+启智的 DAPO 续跑使用 `--checkpoint-root "$PROJECT_CHECKPOINT_ROOT" --rolling-checkpoints`。
+该选项将项目盘作为 veRL 的工作保存目录，并在运行目录生成一份经过补丁检查的 veRL 副本。
+各 rank 仍按原顺序收集 FSDP 状态，模型、优化器和 RNG 分片通过文件锁顺序写盘。
+
+保存先写到同一项目盘的隐藏目录，校验所有 rank、dataloader 和 HF 权重后再发布
+`global_step_<N>`，随后更新 `latest_checkpointed_iteration.txt`。新断点发布后回收旧普通断点。
+训练验证按数学与综合的 reward mean@1 等权平均选择最优，保存在 `best_validation.json`。
+最优和最近为同一步时共用该目录，其他情况下各保留一份完整状态。
+
+替换实例使用同一运行目录和检查点目录。启动器校验并恢复已发布的最近断点，必要时修复目录已发布
+但 tracker 尚未更新的中断。Smoke 通过后可回收其测试权重，以固定步数的全训最终导出执行与 T1
+step 400 相同的 Project15 Think seed 43 smoke 和七项全量评测。
