@@ -62,7 +62,7 @@ def test_exclusion_uses_question_without_choices_and_decoded_pixels():
 def test_recipe_and_overrides_keep_dapo_active_only_on_v1(tmp_path):
     pytest.importorskip("pyarrow")
     pytest.importorskip("PIL")
-    from dual_track_opd.training.t4_launch import RECIPE, overrides
+    from dual_track_opd.training.t4_launch import CHECKPOINT_OVERRIDE, RECIPE, STATE_AND_EXPORT, TRAINING_STATE, overrides
 
     recipe = yaml.safe_load(RECIPE.read_text())
     totals = {name: sum(sum(groups.values()) for groups in source.values())
@@ -76,6 +76,29 @@ def test_recipe_and_overrides_keep_dapo_active_only_on_v1(tmp_path):
     assert 'data.train_files=["/tmp/targeted train.parquet"]' in dapo
     assert "trainer.total_training_steps=300" in dapo
     assert f'trainer.default_local_dir="{tmp_path / "checkpoints"}"' in dapo
+    rolling = overrides(recipe["training"], files, tmp_path, tmp_path, "full", "dapo", 8, rolling=True)
+    smoke = overrides(recipe["training"], files, tmp_path, tmp_path, "smoke", "dapo", 8, rolling=True)
+    assert f"{CHECKPOINT_OVERRIDE}={json.dumps(TRAINING_STATE)}" in rolling
+    assert f"{CHECKPOINT_OVERRIDE}={json.dumps(STATE_AND_EXPORT)}" in smoke
+
+
+def test_resume_only_allows_the_checkpoint_export_layout_change():
+    pytest.importorskip("pyarrow")
+    from dual_track_opd.training.t4_launch import CHECKPOINT_OVERRIDE, STATE_AND_EXPORT, TRAINING_STATE, resume_matches
+
+    def receipt(contents, *, batch_size=64):
+        config = {
+            "actor_rollout_ref": {"actor": {"checkpoint": {"save_contents": contents, "load_contents": contents}}},
+            "data": {"train_batch_size": batch_size},
+        }
+        return {"argv": ["python", f"{CHECKPOINT_OVERRIDE}={json.dumps(contents)}"],
+                "resolved_config": yaml.safe_dump(config), "manifest_sha256": "pinned"}
+
+    previous, current = receipt(STATE_AND_EXPORT), receipt(TRAINING_STATE)
+    assert resume_matches(previous, current, rolling_full=True)
+    assert not resume_matches(previous, current, rolling_full=False)
+    assert not resume_matches(previous, receipt(TRAINING_STATE, batch_size=32), rolling_full=True)
+    assert not resume_matches(previous, {**current, "manifest_sha256": "different"}, rolling_full=True)
 
 
 def test_export_is_verified_in_the_configured_checkpoint_directory(tmp_path, monkeypatch):

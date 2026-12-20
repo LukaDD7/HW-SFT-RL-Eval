@@ -95,10 +95,11 @@ EVAL_RUN_NAME=t4_targeted_rl_step300 \
 该选项将项目盘作为 veRL 的工作保存目录，并在运行目录生成一份经过补丁检查的 veRL 副本。
 各 rank 仍按原顺序收集 FSDP 状态，模型、优化器和 RNG 分片通过文件锁顺序写盘。
 
-保存先写到同一项目盘的隐藏目录，校验所有 rank、dataloader 和 HF 权重后再发布
-`global_step_<N>`，随后更新 `latest_checkpointed_iteration.txt`。新断点发布后回收旧普通断点。
-训练验证按数学与综合的 reward mean@1 等权平均选择最优，保存在 `best_validation.json`。
-最优和最近为同一步时共用该目录，其他情况下各保留一份完整状态。
+全量保存先写到同一项目盘的隐藏目录，校验所有 rank 的训练状态和 dataloader 后再发布
+`global_step_<N>`，随后更新 `latest_checkpointed_iteration.txt` 并回收旧续训状态。
+训练验证按数学与综合的 reward mean@1 等权平均选最优。最优模型从 FSDP 分片合并为 BF16 HF
+checkpoint，导出路径记录在 `best_validation.json`。项目盘保留这一份最优模型和最近一次完整续训状态。
+两者同一步时共用目录。训练结束后，将最终导出路径写入 `completed.json`，供 T1 同协议评测读取。
 
 替换实例使用同一运行目录和检查点目录。启动器校验并恢复已发布的最近断点，必要时修复目录已发布
 但 tracker 尚未更新的中断。Smoke 通过后可回收其测试权重，以固定步数的全训最终导出执行与 T1

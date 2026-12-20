@@ -21,6 +21,9 @@ from .t4_exclusions import file_sha256
 
 REPO = RECIPE.parents[2]
 REWARD = Path(__file__).with_name("t4_reward.py").resolve()
+CHECKPOINT_OVERRIDE = "actor_rollout_ref.actor.checkpoint.save_contents"
+TRAINING_STATE = ["model", "optimizer", "extra"]
+STATE_AND_EXPORT = [*TRAINING_STATE, "hf_model"]
 
 
 def checked_files(data: Path, recipe: Path):
@@ -44,7 +47,7 @@ def checked_files(data: Path, recipe: Path):
     return found, file_sha256(manifest_path)
 
 
-def checkpoint_record(checkpoint: Path, *, digest=False, verify_tensors=False):
+def validate_checkpoint_metadata(checkpoint: Path):
     config = json.loads((checkpoint / "config.json").read_text())
     if config.get("model_type") != "qwen3_vl":
         raise ValueError(f"Expected a Qwen3-VL HF export: {checkpoint}")
@@ -55,6 +58,10 @@ def checkpoint_record(checkpoint: Path, *, digest=False, verify_tensors=False):
         has_image_processor = isinstance(image_config, dict) and bool(image_config)
     if not has_image_processor or not (checkpoint / "tokenizer_config.json").is_file():
         raise ValueError(f"Missing tokenizer or image processor configuration: {checkpoint}")
+
+
+def checkpoint_record(checkpoint: Path, *, digest=False, verify_tensors=False):
+    validate_checkpoint_metadata(checkpoint)
     index_path = checkpoint / "model.safetensors.index.json"
     if index_path.is_file():
         index = json.loads(index_path.read_text())["weight_map"]
@@ -81,6 +88,7 @@ def checkpoint_record(checkpoint: Path, *, digest=False, verify_tensors=False):
 
 def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, checkpoint_dir=None, rolling=False):
     phase = recipe[mode]
+    checkpoint_contents = TRAINING_STATE if rolling and mode == "full" else STATE_AND_EXPORT
     values = {
         "algorithm.adv_estimator": "grpo",
         "algorithm.norm_adv_by_std_in_grpo": True,
@@ -126,7 +134,7 @@ def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, check
         "actor_rollout_ref.actor.optim.weight_decay": 0.01,
         "actor_rollout_ref.actor.optim.clip_grad": 1.0,
         "actor_rollout_ref.actor.use_torch_compile": False,
-        "actor_rollout_ref.actor.checkpoint.save_contents": ["model", "optimizer", "extra", "hf_model"],
+        CHECKPOINT_OVERRIDE: checkpoint_contents,
         "actor_rollout_ref.rollout.name": "vllm",
         "actor_rollout_ref.rollout.tensor_model_parallel_size": 1,
         "actor_rollout_ref.rollout.gpu_memory_utilization": 0.75,
@@ -209,6 +217,32 @@ def inspect_inputs(files, checkpoint, resolved):
             raise ValueError(f"No usable prompts in {split}")
 
 
+def resume_matches(previous, current, *, rolling_full):
+    if previous == current:
+        return True
+    if not rolling_full:
+        return False
+
+    # The older writer duplicated the model as an HF export in every save.
+    # FSDP model, optimizer, RNG and dataloader state are identical across the two layouts.
+    legacy = f"{CHECKPOINT_OVERRIDE}={json.dumps(STATE_AND_EXPORT)}"
+    compact = f"{CHECKPOINT_OVERRIDE}={json.dumps(TRAINING_STATE)}"
+    if legacy not in previous["argv"] or compact not in current["argv"]:
+        return False
+    previous_config = yaml.safe_load(previous["resolved_config"])
+    options = previous_config["actor_rollout_ref"]["actor"]["checkpoint"]
+    for key in ("save_contents", "load_contents"):
+        if options[key] != STATE_AND_EXPORT:
+            return False
+        options[key] = TRAINING_STATE
+    if previous_config != yaml.safe_load(current["resolved_config"]):
+        return False
+    migrated = {**previous,
+                "argv": [compact if arg == legacy else arg for arg in previous["argv"]],
+                "resolved_config": current["resolved_config"]}
+    return migrated == current
+
+
 def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus, *, rolling=False):
     import torch
 
@@ -230,7 +264,8 @@ def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus, *, r
                     "manifest_sha256": manifest_sha, "verifier_sha256": file_sha256(REWARD),
                     "versions": {name: version(name) for name in ("verl", "vllm", "torch", "transformers", "math-verify")},
                     "resolved_config": resolved}
-        if receipt.exists() and json.loads(receipt.read_text()) != identity:
+        rolling_full = rolling and trainer["experiment_name"] == "dapo_full"
+        if receipt.exists() and not resume_matches(json.loads(receipt.read_text()), identity, rolling_full=rolling_full):
             raise ValueError(f"Resume inputs changed. Choose a fresh run directory: {output}")
         if (output / "completed.json").exists():
             raise ValueError(f"Training already completed: {output}")
@@ -255,20 +290,20 @@ def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus, *, r
         with log.open("a") as stream:
             subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
         folder = checkpoint_dir / f"global_step_{requested}"
-        exported = folder / "actor" / "huggingface"
         if rolling:
             if t4_checkpoints.latest_step(checkpoint_dir) != requested:
                 raise ValueError(f"Training did not publish the final checkpoint at step {requested}")
-            record = t4_checkpoints.verify_checkpoint(folder, gpus)
-            if trainer["experiment_name"] == "dapo_full" and not t4_checkpoints.best_validation(checkpoint_dir):
+            t4_checkpoints.verify_training_state(folder, gpus)
+            if rolling_full and not t4_checkpoints.best_validation(checkpoint_dir):
                 raise ValueError(f"Training did not record a validation-best checkpoint: {checkpoint_dir}")
+            record = t4_checkpoints.export_checkpoint(folder)
         else:
-            record = checkpoint_record(exported)
+            record = checkpoint_record(folder / "actor" / "huggingface")
         completed = output / "completed.json"
         temp = completed.with_suffix(".tmp")
         temp.write_text(json.dumps({"step": requested, "export": record}, indent=2) + "\n")
         temp.replace(completed)
-        return exported
+        return Path(record["path"])
 
 
 def main():

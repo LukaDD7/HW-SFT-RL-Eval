@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -70,8 +71,8 @@ def best_validation(root):
     return json.loads(path.read_text()) if path.is_file() else None
 
 
-def verify_checkpoint(folder, ranks):
-    from .t4_launch import checkpoint_record
+def verify_training_state(folder, ranks):
+    from .t4_launch import validate_checkpoint_metadata
 
     actor = folder / "actor"
     archives = [actor / f"{kind}_world_size_{ranks}_rank_{rank}.pt"
@@ -85,16 +86,58 @@ def verify_checkpoint(folder, ranks):
                     raise ValueError(f"Missing Torch archive metadata: {path}")
         except (OSError, zipfile.BadZipFile) as exc:
             raise ValueError(f"Incomplete Torch archive: {path}") from exc
-    export = actor / "huggingface"
-    return checkpoint_record(export, verify_tensors=True)
+    if json.loads((actor / "fsdp_config.json").read_text())["world_size"] != ranks:
+        raise ValueError(f"FSDP world size differs in {actor}")
+    validate_checkpoint_metadata(actor / "huggingface")
+
+
+def _export_directory(folder):
+    actor = folder / "actor"
+    merged = actor / "huggingface_merged"
+    return merged if merged.is_dir() else actor / "huggingface"
+
+
+def export_checkpoint(folder):
+    """Publish the evaluation export from the verified FSDP model shards."""
+    from .t4_launch import checkpoint_record
+
+    existing = _export_directory(folder)
+    if (existing / "model.safetensors").is_file() or (existing / "model.safetensors.index.json").is_file():
+        return checkpoint_record(existing, verify_tensors=True)
+
+    actor = folder / "actor"
+    stage = actor / ".exporting_hf"
+    destination = actor / "huggingface_merged"
+    stage.mkdir()
+    try:
+        subprocess.run([sys.executable, "-m", "verl.model_merger", "merge", "--backend", "fsdp",
+                        "--local_dir", str(actor), "--target_dir", str(stage)], check=True)
+        record = checkpoint_record(stage, verify_tensors=True)
+        _sync_tree(stage)
+        stage.rename(destination)
+        _sync_directory(actor)
+    finally:
+        if stage.is_dir():
+            shutil.rmtree(stage)
+    return {**record, "path": str(destination)}
 
 
 def _prune(root):
     best = best_validation(root)
-    keep = {latest_step(root), best["step"] if best else None}
+    latest = latest_step(root)
+    best_step = best["step"] if best else None
     for path in root.iterdir():
         match = STEP_DIR.fullmatch(path.name)
-        if match and int(match[1]) not in keep:
+        if not match or int(match[1]) == latest:
+            continue
+        if int(match[1]) == best_step:
+            from .t4_launch import checkpoint_record
+
+            checkpoint_record(_export_directory(path), verify_tensors=True)
+            for archive in (path / "actor").glob("*.pt"):
+                archive.unlink()
+            (path / "data.pt").unlink(missing_ok=True)
+        else:
             shutil.rmtree(path)
 
 
@@ -103,19 +146,24 @@ def prepare_resume(root, ranks):
     latest = latest_step(root)
     best = best_validation(root)
     if latest is not None:
-        verify_checkpoint(root / f"global_step_{latest}", ranks)
-    if best and best["step"] != latest:
-        verify_checkpoint(root / f"global_step_{best['step']}", ranks)
+        verify_training_state(root / f"global_step_{latest}", ranks)
+    if best:
+        from .t4_launch import checkpoint_record
+
+        checkpoint_record(_export_directory(root / f"global_step_{best['step']}"), verify_tensors=True)
 
     published = []
     for path in root.iterdir():
         if match := STEP_DIR.fullmatch(path.name):
             published.append((int(match[1]), path))
+            stage = path / "actor" / ".exporting_hf"
+            if stage.is_dir():
+                shutil.rmtree(stage)
         elif STAGING_DIR.fullmatch(path.name):
             shutil.rmtree(path)
     for step, path in sorted(published):
         if latest is None or step > latest:
-            verify_checkpoint(path, ranks)
+            verify_training_state(path, ranks)
             _write_atomic(root / TRACKER, f"{step}\n")
             latest = step
     _prune(root)
@@ -128,14 +176,18 @@ def begin_checkpoint(root, step):
     return stage
 
 
-def publish_checkpoint(root, stage, step, ranks):
-    verify_checkpoint(stage, ranks)
-    for directory, _, filenames in os.walk(stage, topdown=False):
+def _sync_tree(root):
+    for directory, _, filenames in os.walk(root, topdown=False):
         directory = Path(directory)
         for filename in filenames:
             with (directory / filename).open("rb") as stream:
                 os.fsync(stream.fileno())
         _sync_directory(directory)
+
+
+def publish_checkpoint(root, stage, step, ranks):
+    verify_training_state(stage, ranks)
+    _sync_tree(stage)
     final = root / f"global_step_{step}"
     if final.exists():
         raise FileExistsError(final)
@@ -158,8 +210,9 @@ def record_validation(root, step, metrics, *, interval, final_step):
     score = (math_reward + comprehensive) / 2
     previous = best_validation(root)
     if previous is None or score > previous["score"]:
+        export = export_checkpoint(root / f"global_step_{step}")
         record = {"step": step, "score": score, "math_reward": math_reward,
-                  "comprehensive_reward": comprehensive}
+                  "comprehensive_reward": comprehensive, "export": export["path"]}
         write_json(root / BEST, record)
         _prune(root)
         print(f"Validation best step={step} score={score:.6f}", flush=True)
