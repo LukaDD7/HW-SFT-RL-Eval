@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -74,6 +75,38 @@ def test_recipe_and_overrides_keep_dapo_active_only_on_v1(tmp_path):
     assert "trainer.use_v1=false" in grpo and "algorithm.filter_groups.enable=false" in grpo
     assert 'data.train_files=["/tmp/targeted train.parquet"]' in dapo
     assert "trainer.total_training_steps=300" in dapo
+    assert f'trainer.default_local_dir="{tmp_path / "checkpoints"}"' in dapo
+
+
+def test_export_is_verified_in_the_configured_checkpoint_directory(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("PIL")
+    from dual_track_opd.training import t4_launch
+
+    run_dir = tmp_path / "logs"
+    checkpoint_dir = tmp_path / "persistent_checkpoints"
+    export = checkpoint_dir / "global_step_2" / "actor" / "huggingface"
+    source = tmp_path / "t4"
+    for path in (source, export):
+        path.mkdir(parents=True)
+        (path / "config.json").write_text('{"model_type": "qwen3_vl"}')
+        (path / "preprocessor_config.json").write_text("{}")
+        (path / "tokenizer_config.json").write_text("{}")
+        (path / "model.safetensors").write_bytes(b"test weight")
+    original_record = t4_launch.checkpoint_record
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 8)))
+    monkeypatch.setattr(t4_launch, "checkpoint_record", lambda path, **kwargs: original_record(path))
+    monkeypatch.setattr(t4_launch, "version", lambda name: "0")
+    monkeypatch.setattr(t4_launch.subprocess, "run", lambda *args, **kwargs: None)
+    resolved = yaml.safe_dump({"trainer": {"default_local_dir": str(checkpoint_dir), "total_training_steps": 2}})
+
+    assert t4_launch.execute(["training"], {}, run_dir, source, "data", resolved, 8) == export
+    receipt = json.loads((run_dir / "completed.json").read_text())
+    assert Path(receipt["export"]["path"]) == export
+    assert receipt["step"] == 2
 
 
 def test_data_reuse_binds_policy_and_shards_without_binding_training_hyperparameters(tmp_path):

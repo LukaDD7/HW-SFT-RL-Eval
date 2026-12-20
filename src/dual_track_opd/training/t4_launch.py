@@ -72,7 +72,7 @@ def checkpoint_record(checkpoint: Path, *, digest=False):
     return {"path": str(checkpoint), "files": {p.name: file_sha256(p) if digest else p.stat().st_size for p in files}}
 
 
-def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus):
+def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, checkpoint_dir=None):
     phase = recipe[mode]
     values = {
         "algorithm.adv_estimator": "grpo",
@@ -142,7 +142,7 @@ def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus):
         "trainer.project_name": "t4_targeted_rl",
         "trainer.experiment_name": f"{algorithm}_{mode}",
         "trainer.logger": ["console"],
-        "trainer.default_local_dir": str(output / "checkpoints"),
+        "trainer.default_local_dir": str(checkpoint_dir or output / "checkpoints"),
         "trainer.total_epochs": 16,
         "trainer.total_training_steps": phase["steps"],
         "trainer.save_freq": phase["save_every"],
@@ -227,8 +227,9 @@ def execute(command, env, output, checkpoint, manifest_sha, resolved, gpus):
         print(f"Training log: {log}", flush=True)
         with log.open("a") as stream:
             subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
-        requested = yaml.safe_load(resolved)["trainer"]["total_training_steps"]
-        exported = output / "checkpoints" / f"global_step_{requested}" / "actor" / "huggingface"
+        trainer = yaml.safe_load(resolved)["trainer"]
+        requested = trainer["total_training_steps"]
+        exported = Path(trainer["default_local_dir"]) / f"global_step_{requested}" / "actor" / "huggingface"
         record = checkpoint_record(exported)
         completed = output / "completed.json"
         temp = completed.with_suffix(".tmp")
@@ -242,6 +243,7 @@ def main():
     parser.add_argument("--recipe", type=Path, default=RECIPE)
     for name in ("data", "checkpoint", "run-root"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--checkpoint-root", type=Path, help="Persistent output for training checkpoints")
     parser.add_argument("--mode", choices=("smoke", "full"), default="smoke")
     parser.add_argument("--algorithm", choices=("dapo", "grpo"), default="dapo")
     parser.add_argument("--gpus", type=int, default=8)
@@ -255,9 +257,12 @@ def main():
     checkpoint = args.checkpoint.resolve()
     checkpoint_record(checkpoint)
     files, manifest_sha = checked_files(args.data.resolve(), args.recipe)
-    output = args.run_root.resolve() / args.algorithm / args.mode
+    phase = Path(args.algorithm) / args.mode
+    output = args.run_root.resolve() / phase
+    checkpoint_dir = args.checkpoint_root.resolve() / phase / "checkpoints" if args.checkpoint_root else None
     command = [sys.executable, "-m", "verl.trainer.main_ppo"]
-    command += overrides(recipe, files, checkpoint, output, args.mode, args.algorithm, args.gpus)
+    command += overrides(recipe, files, checkpoint, output, args.mode, args.algorithm, args.gpus,
+                         checkpoint_dir=checkpoint_dir)
     env = training_environment()
     resolved = compose(command, env)
     if args.execute:
