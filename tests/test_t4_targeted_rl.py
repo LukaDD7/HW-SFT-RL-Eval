@@ -93,9 +93,14 @@ def test_export_is_verified_in_the_configured_checkpoint_directory(tmp_path, mon
     for path in (source, export):
         path.mkdir(parents=True)
         (path / "config.json").write_text('{"model_type": "qwen3_vl"}')
-        (path / "preprocessor_config.json").write_text("{}")
         (path / "tokenizer_config.json").write_text("{}")
         (path / "model.safetensors").write_bytes(b"test weight")
+    (source / "preprocessor_config.json").write_text("{}")
+    processor = export / "processor_config.json"
+    processor.write_text('{"processor_class": "Qwen3VLProcessor"}')
+    with pytest.raises(ValueError, match="Missing tokenizer or image processor"):
+        t4_launch.checkpoint_record(export)
+    processor.write_text('{"image_processor": {"image_processor_type": "Qwen2VLImageProcessor"}}')
     original_record = t4_launch.checkpoint_record
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(device_count=lambda: 8)))
     monkeypatch.setattr(t4_launch, "checkpoint_record", lambda path, **kwargs: original_record(path))

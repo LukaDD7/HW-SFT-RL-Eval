@@ -46,7 +46,12 @@ def checkpoint_record(checkpoint: Path, *, digest=False):
     config = json.loads((checkpoint / "config.json").read_text())
     if config.get("model_type") != "qwen3_vl":
         raise ValueError(f"Expected a Qwen3-VL HF export: {checkpoint}")
-    if not (checkpoint / "preprocessor_config.json").is_file() or not (checkpoint / "tokenizer_config.json").is_file():
+    has_image_processor = (checkpoint / "preprocessor_config.json").is_file()
+    processor_path = checkpoint / "processor_config.json"
+    if not has_image_processor and processor_path.is_file():
+        image_config = json.loads(processor_path.read_text()).get("image_processor")
+        has_image_processor = isinstance(image_config, dict) and bool(image_config)
+    if not has_image_processor or not (checkpoint / "tokenizer_config.json").is_file():
         raise ValueError(f"Missing tokenizer or image processor configuration: {checkpoint}")
     index_path = checkpoint / "model.safetensors.index.json"
     if index_path.is_file():
