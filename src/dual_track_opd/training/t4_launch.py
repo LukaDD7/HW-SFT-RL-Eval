@@ -22,7 +22,6 @@ from .t4_exclusions import file_sha256
 REPO = RECIPE.parents[2]
 REWARD = Path(__file__).with_name("t4_reward.py").resolve()
 CHECKPOINT_OVERRIDE = "actor_rollout_ref.actor.checkpoint.save_contents"
-SAVE_FREQUENCY_OVERRIDE = "trainer.save_freq"
 TRAINING_STATE = ["model", "optimizer", "extra"]
 STATE_AND_EXPORT = [*TRAINING_STATE, "hf_model"]
 
@@ -161,7 +160,7 @@ def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, check
         "trainer.default_local_dir": str(checkpoint_dir or output / "checkpoints"),
         "trainer.total_epochs": 16,
         "trainer.total_training_steps": phase["steps"],
-        SAVE_FREQUENCY_OVERRIDE: phase["save_every"],
+        "trainer.save_freq": phase["save_every"],
         "trainer.max_actor_ckpt_to_keep": None if rolling else 2,
         "trainer.test_freq": phase["validate_every"],
         "trainer.val_before_train": True,
@@ -240,17 +239,24 @@ def resume_matches(previous, current, *, rolling_full):
             options[key] = TRAINING_STATE
         argv[argv.index(legacy)] = compact
 
-    # Checkpoint cadence can change on resume without changing training state.
+    # Keep validation on the checkpoint boundary when both intervals move together.
     previous_trainer = previous_config.get("trainer", {})
-    old_frequency = previous_trainer.get("save_freq")
-    new_frequency = current_config.get("trainer", {}).get("save_freq")
-    if old_frequency != new_frequency:
-        old_arg = f"{SAVE_FREQUENCY_OVERRIDE}={old_frequency}"
-        new_arg = f"{SAVE_FREQUENCY_OVERRIDE}={new_frequency}"
+    current_trainer = current_config.get("trainer", {})
+    save_frequency = current_trainer.get("save_freq")
+    intervals = ["save_freq"]
+    if save_frequency != previous_trainer.get("save_freq") and current_trainer.get("test_freq") == save_frequency:
+        intervals.append("test_freq")
+    for key in intervals:
+        old_frequency = previous_trainer.get(key)
+        new_frequency = current_trainer.get(key)
+        if old_frequency == new_frequency:
+            continue
+        old_arg = f"trainer.{key}={old_frequency}"
+        new_arg = f"trainer.{key}={new_frequency}"
         if old_arg not in argv or new_arg not in current["argv"]:
             return False
         argv[argv.index(old_arg)] = new_arg
-        previous_trainer["save_freq"] = new_frequency
+        previous_trainer[key] = new_frequency
 
     if argv == previous["argv"] or previous_config != current_config:
         return False

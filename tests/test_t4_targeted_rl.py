@@ -80,7 +80,7 @@ def test_recipe_and_overrides_keep_dapo_active_only_on_v1(tmp_path):
     smoke = overrides(recipe["training"], files, tmp_path, tmp_path, "smoke", "dapo", 8, rolling=True)
     assert f"{CHECKPOINT_OVERRIDE}={json.dumps(TRAINING_STATE)}" in rolling
     assert f"{CHECKPOINT_OVERRIDE}={json.dumps(STATE_AND_EXPORT)}" in smoke
-    assert "trainer.save_freq=25" in rolling and "trainer.test_freq=25" in rolling
+    assert "trainer.save_freq=50" in rolling and "trainer.test_freq=50" in rolling
     assert "trainer.save_freq=2" in smoke
 
 
@@ -109,6 +109,10 @@ def test_rolling_full_resume_allows_checkpoint_layout_and_cadence_changes():
     assert not resume_matches(current, slower, rolling_full=False)
     assert not resume_matches(current, receipt(TRAINING_STATE, save_freq=25, test_freq=50), rolling_full=True)
     assert not resume_matches(current, {**slower, "argv": current["argv"]}, rolling_full=True)
+    aligned = receipt(TRAINING_STATE, save_freq=50, test_freq=50)
+    assert resume_matches(current, aligned, rolling_full=True)
+    assert resume_matches(slower, aligned, rolling_full=True)
+    assert not resume_matches(current, receipt(TRAINING_STATE, test_freq=50), rolling_full=True)
 
 
 def test_export_is_verified_in_the_configured_checkpoint_directory(tmp_path, monkeypatch):

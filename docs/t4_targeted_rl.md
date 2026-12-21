@@ -87,7 +87,7 @@ EVAL_RUN_NAME=t4_targeted_rl_step300 \
 `train.log` 记录有效步骤和训练指标，`resolved.yaml` 记录实际 veRL 配置，`completed.json` 记录最终导出。正式评测沿用现有入口的 smoke 和 full 顺序、checkpoint 默认采样参数以及固定的判分模型。ReMI 使用 strict exact 全 2,600 题。每项都记录完成数与截断率。 [评测环境与资源](project15_think_seed43.md)
 
 启智 worker 按提交任务所属的项目挂载项目盘。提交前把 T4 导出放到 worker 能读取的存储，并核对配置和全部权重分片。训练日志和完成回执写在 `--run-root`。如果用户盘空间有限，为 smoke、全量和后续恢复提供同一个 `--checkpoint-root`，指向任务所属的项目盘。正式评测读取 `completed.json` 中的 `export.path`。
-全量每 25 步保存一次续训状态，与验证频率一致。保存间隔在启动时读取。全量滚动续跑可以在恢复已有检查点时切换到新的保存间隔。
+全量每 50 步保存并验证一次。保存与验证间隔在启动时读取。全量滚动续跑可以从已有检查点切换到同一频率的保存与验证周期。
 
 ## 项目盘滚动检查点
 
