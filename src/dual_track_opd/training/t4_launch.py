@@ -22,6 +22,7 @@ from .t4_exclusions import file_sha256
 REPO = RECIPE.parents[2]
 REWARD = Path(__file__).with_name("t4_reward.py").resolve()
 CHECKPOINT_OVERRIDE = "actor_rollout_ref.actor.checkpoint.save_contents"
+SAVE_FREQUENCY_OVERRIDE = "trainer.save_freq"
 TRAINING_STATE = ["model", "optimizer", "extra"]
 STATE_AND_EXPORT = [*TRAINING_STATE, "hf_model"]
 
@@ -160,7 +161,7 @@ def overrides(recipe, files, checkpoint, output, mode, algorithm, gpus, *, check
         "trainer.default_local_dir": str(checkpoint_dir or output / "checkpoints"),
         "trainer.total_epochs": 16,
         "trainer.total_training_steps": phase["steps"],
-        "trainer.save_freq": phase["save_every"],
+        SAVE_FREQUENCY_OVERRIDE: phase["save_every"],
         "trainer.max_actor_ckpt_to_keep": None if rolling else 2,
         "trainer.test_freq": phase["validate_every"],
         "trainer.val_before_train": True,
@@ -223,23 +224,37 @@ def resume_matches(previous, current, *, rolling_full):
     if not rolling_full:
         return False
 
+    previous_config = yaml.safe_load(previous["resolved_config"])
+    current_config = yaml.safe_load(current["resolved_config"])
+    argv = previous["argv"].copy()
+
     # The older writer duplicated the model as an HF export in every save.
     # FSDP model, optimizer, RNG and dataloader state are identical across the two layouts.
     legacy = f"{CHECKPOINT_OVERRIDE}={json.dumps(STATE_AND_EXPORT)}"
     compact = f"{CHECKPOINT_OVERRIDE}={json.dumps(TRAINING_STATE)}"
-    if legacy not in previous["argv"] or compact not in current["argv"]:
-        return False
-    previous_config = yaml.safe_load(previous["resolved_config"])
-    options = previous_config["actor_rollout_ref"]["actor"]["checkpoint"]
-    for key in ("save_contents", "load_contents"):
-        if options[key] != STATE_AND_EXPORT:
+    if legacy in argv and compact in current["argv"]:
+        options = previous_config["actor_rollout_ref"]["actor"]["checkpoint"]
+        for key in ("save_contents", "load_contents"):
+            if options[key] != STATE_AND_EXPORT:
+                return False
+            options[key] = TRAINING_STATE
+        argv[argv.index(legacy)] = compact
+
+    # Checkpoint cadence can change on resume without changing training state.
+    previous_trainer = previous_config.get("trainer", {})
+    old_frequency = previous_trainer.get("save_freq")
+    new_frequency = current_config.get("trainer", {}).get("save_freq")
+    if old_frequency != new_frequency:
+        old_arg = f"{SAVE_FREQUENCY_OVERRIDE}={old_frequency}"
+        new_arg = f"{SAVE_FREQUENCY_OVERRIDE}={new_frequency}"
+        if old_arg not in argv or new_arg not in current["argv"]:
             return False
-        options[key] = TRAINING_STATE
-    if previous_config != yaml.safe_load(current["resolved_config"]):
+        argv[argv.index(old_arg)] = new_arg
+        previous_trainer["save_freq"] = new_frequency
+
+    if argv == previous["argv"] or previous_config != current_config:
         return False
-    migrated = {**previous,
-                "argv": [compact if arg == legacy else arg for arg in previous["argv"]],
-                "resolved_config": current["resolved_config"]}
+    migrated = {**previous, "argv": argv, "resolved_config": current["resolved_config"]}
     return migrated == current
 
 

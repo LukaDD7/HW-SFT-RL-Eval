@@ -80,18 +80,22 @@ def test_recipe_and_overrides_keep_dapo_active_only_on_v1(tmp_path):
     smoke = overrides(recipe["training"], files, tmp_path, tmp_path, "smoke", "dapo", 8, rolling=True)
     assert f"{CHECKPOINT_OVERRIDE}={json.dumps(TRAINING_STATE)}" in rolling
     assert f"{CHECKPOINT_OVERRIDE}={json.dumps(STATE_AND_EXPORT)}" in smoke
+    assert "trainer.save_freq=25" in rolling and "trainer.test_freq=25" in rolling
+    assert "trainer.save_freq=2" in smoke
 
 
-def test_resume_only_allows_the_checkpoint_export_layout_change():
+def test_rolling_full_resume_allows_checkpoint_layout_and_cadence_changes():
     pytest.importorskip("pyarrow")
     from dual_track_opd.training.t4_launch import CHECKPOINT_OVERRIDE, STATE_AND_EXPORT, TRAINING_STATE, resume_matches
 
-    def receipt(contents, *, batch_size=64):
+    def receipt(contents, *, batch_size=64, save_freq=5, test_freq=25):
         config = {
             "actor_rollout_ref": {"actor": {"checkpoint": {"save_contents": contents, "load_contents": contents}}},
             "data": {"train_batch_size": batch_size},
+            "trainer": {"save_freq": save_freq, "test_freq": test_freq},
         }
-        return {"argv": ["python", f"{CHECKPOINT_OVERRIDE}={json.dumps(contents)}"],
+        return {"argv": ["python", f"{CHECKPOINT_OVERRIDE}={json.dumps(contents)}",
+                         f"trainer.save_freq={save_freq}", f"trainer.test_freq={test_freq}"],
                 "resolved_config": yaml.safe_dump(config), "manifest_sha256": "pinned"}
 
     previous, current = receipt(STATE_AND_EXPORT), receipt(TRAINING_STATE)
@@ -99,6 +103,12 @@ def test_resume_only_allows_the_checkpoint_export_layout_change():
     assert not resume_matches(previous, current, rolling_full=False)
     assert not resume_matches(previous, receipt(TRAINING_STATE, batch_size=32), rolling_full=True)
     assert not resume_matches(previous, {**current, "manifest_sha256": "different"}, rolling_full=True)
+    slower = receipt(TRAINING_STATE, save_freq=25)
+    assert resume_matches(current, slower, rolling_full=True)
+    assert resume_matches(previous, slower, rolling_full=True)
+    assert not resume_matches(current, slower, rolling_full=False)
+    assert not resume_matches(current, receipt(TRAINING_STATE, save_freq=25, test_freq=50), rolling_full=True)
+    assert not resume_matches(current, {**slower, "argv": current["argv"]}, rolling_full=True)
 
 
 def test_export_is_verified_in_the_configured_checkpoint_directory(tmp_path, monkeypatch):
