@@ -1,5 +1,7 @@
 # T4 后续强化学习
 
+[2026-12-22 训练进展、数据配比与 Val 曲线](t4_targeted_rl_progress_20261222.md)
+
 从 T4 交付的 Open-MOPD `mopd_router_3ep_quality_20261112_153849/final_hf`（MOPD step 351）初始化。T3 的同一起点继续跑了 400 步 RLSD/RLRT。接收 checkpoint 后核对导出来源。公开 route-v2 step351 与该导出的权重等价性仍待核验。 [T4 交付](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/16#issuecomment-7433763241) · [T3 交付](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/15#issuecomment-7410996842)
 
 ## 目标与基线
@@ -27,13 +29,13 @@ T3 的后续 RL 使用固定发布版 `RL-RSTG-ZVP-train-15k`，9,000 道来自 
 - ViRL39K 先取公开 7B pass rate 在 0.125–0.875 的题，再取公开 32B pass rate 在 0.125–1.0 之间且小于 1.0 的题，同档用固定 seed 的哈希排序。两组公开分数用作难度先验。收到 T4 后以实际 rollout 的混合正确率核对每类难度。 [ViRL39K 固定版本](https://huggingface.co/datasets/TIGER-Lab/ViRL39K/tree/812ec617dea4bc8a4e751663b88e4ebb7de4d00e)
 - 图像必须可读且数量与占位符一致。排除无法绑定判分规则的题和明显含解答的题面。针对四个目标评测集检查规范化长题干（至少 48 字符）、图片原字节、解码像素和 SHA-256，以及 64-bit pHash 汉明距离 ≤2。训练和验证共用一套去重索引，再按各子集配额独立哈希留出 4%。这些检查覆盖识别到的重合，改写题、裁剪图和 T4 上游训练重合仍需额外证据。
 
-实产数据共 32 个 Parquet 分片，占用约 1.1 GiB，清单 SHA-256 为 `6a466a743b2643aa4adfe60e702c738e09991276de78f8b62d10a9af9ecb90ea`。逐行回读核验图片占位符、分区去重及正确和未闭合答案对照。veRL 使用本地 Qwen3-VL-8B-Instruct Base processor 的 4,096 token 过滤保留了全部 15,000 道训练题和 600 道验证题。来件仍需用实际 T4 processor 复查。
+实产数据共 32 个 Parquet 分片，占用约 1.1 GiB，清单 SHA-256 为 `6a466a743b2643aa4adfe60e702c738e09991276de78f8b62d10a9af9ecb90ea`。逐行回读核验图片占位符、分区去重及正确和未闭合答案对照。veRL 使用本地 Qwen3-VL-8B-Instruct Base processor 的 4,096 token 过滤保留了全部 15,000 道训练题和 600 道验证题。实际 T4 processor 复查也已通过，保留全部 15,000 道训练题和 600 道验证题。
 
 ## 方法
 
 首轮用 veRL 0.9.0 同步训练中的 DAPO 组件。每题生成八条，二元可验证奖励以完整的 `<answer>` 为入口。选择、布尔、数学等价和短答案各用对应规则。GRPO 同组全对、全错时没有正确性的相对优势。同步采样按准确率方差过滤这些组并补齐更新批次。沿用 token-mean 与非对称 clip `[0.20, 0.28]`，输出上限 8,192 token。规则只给 0／1，超长软惩罚未启用。 [DAPO](https://arxiv.org/abs/2503.14476) · [VL-Rethinker 的多模态混合组证据](https://arxiv.org/abs/2504.08837)
 
-- 300 更新步，每步 64 个有信号组 × 8 条有效 rollout，合计目标 19,200 组、153,600 条进入训练的 rollout。动态补采会增加实际生成量。学习率 `1e-6`、10 步 warmup、1 个 PPO epoch，每 25 步验证、每 50 步保存。
+- 300 更新步，每步 64 个有信号组 × 8 条有效 rollout，合计目标 19,200 组、153,600 条进入训练的 rollout。动态补采会增加实际生成量。学习率 `1e-6`、10 步 warmup、1 个 PPO epoch，每 50 步保存和验证。
 - `--algorithm grpo` 使用同一数据与训练参数，运行已有的 veRL V0 路径。用于同数据对照或 V1 兼容性回退。T3 的混合自教师方案可作为历史参照。
 - 数据、采样、更新步数与 T3 不同。本轮观测到的相对提升归于整套训练方案。训练配额描述候选题比例，动态补采后的比例取决于各类答对和答错混合组的分布。每类留出奖励和答题格式完整率用于跟踪训练。正式测试样本仅用于集合排查和最终评测。
 
