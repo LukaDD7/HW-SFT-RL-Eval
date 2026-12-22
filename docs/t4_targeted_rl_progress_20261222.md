@@ -1,6 +1,6 @@
 # T4 后续 DAPO 训练进展（2026-12-22）
 
-截至 03:18 UTC，基于交付的 T4（ISO + MOPD）权重进行的 DAPO 训练已完成 **260/300 步（86.7%）**。最近完整训练断点为 step 250，独立验证最优权重为 step 100。独立的 8×H200 B6 评测已通过 smoke，正式评测已产出 ReMI、MMMU-Pro、ScienceQA 和 GQA 的完整分项成绩。
+截至 04:25 UTC，基于交付的 T4（ISO + MOPD）权重进行的 DAPO 训练已完成 **264/300 步（88.0%）**。最近完整训练断点为 step 250，独立验证最优权重为 step 100。Step 100 的独立 8×H200 B6 正式评测已于 04:24 UTC 完成并通过结果校验。数学类别较 T1 提升 **10.69 个百分点**，综合类别提升 **5.93 个百分点**。
 
 ## 数据策略
 
@@ -13,7 +13,7 @@
 | **合计** | **8,000** | **7,000** | **15,000** |
 
 - 数学重点覆盖几何、非几何数学、代数、算术、统计和定量图表。综合重点覆盖科学、广义 STEM、社科、抽象逻辑、表格图解、空间关系和文档 OCR。
-- ViRL39K 优先选取公开 7B pass rate 为 12.5%–87.5% 的混合难度题，不足部分补入 32B pass rate 为 满足 0.125 ≤ p < 1.0 的题。采用固定哈希 seed 20261218，核验可判分答案，并对 MathVerse、ReMI、MMMU-Pro、MMBench 开展题干和图像近重复排查。
+- ViRL39K 优先选取公开 7B pass rate 为 12.5%–87.5% 的混合难度题，不足部分补入 32B pass rate 满足 0.125 ≤ p < 1.0 的题。采用固定哈希 seed 20261218，核验可判分答案，并对 MathVerse、ReMI、MMMU-Pro、MMBench 开展题干和图像近重复排查。
 - 验证集含数学 320 道、综合 280 道。实际 T4 processor 的 4,096-token prompt 过滤保留全部 15,600 道训练和验证题。
 
 完整子类配额、构建命令及固定数据版本见 [数据与训练方案](t4_targeted_rl.md)。[ViRL39K](https://huggingface.co/datasets/TIGER-Lab/ViRL39K/tree/812ec617dea4bc8a4e751663b88e4ebb7de4d00e) · [T3 RL 固定发布版](https://huggingface.co/datasets/lzy-vlm-lab-opd/RL-RSTG-ZVP-train-15k/tree/df005b52aead28acf57b05a1f30487a220d398bb)
@@ -41,33 +41,42 @@
 
 十个验证点均使用相同的 600 道留出题和单次 greedy 生成。按类别记录的奖励、格式通过数与完整验证记录交叉核验。恢复过程中 step 25 和 75 有复测，图表采用同一步最后一份完整验证。均值对两类等权计算，格式通过率以全部 600 题为分母。
 
-Step 100 等权验证均值比 T4 起点提高 3.30 个百分点。200 步起验证奖励和完整答案格式通过率显著下降，后段单步耗时也增至约 15–17 分钟。当前以 step 100 作为优先评测权重，同时继续完成原训练。
+Step 100 等权验证均值比 T4 起点提高 3.30 个百分点。200 步起验证奖励和完整答案格式通过率显著下降，后段单步耗时也增至约 15–20 分钟。当前以 step 100 作为优先评测权重，同时继续完成原训练。
 
 ## B6 正式评测
 
-目标为相对 T1（Base → GRPO，step 400，T1/T5/T6 中最强的方案）的两类绝对增幅各超过 10 个百分点。
+对照 T1（Base → GRPO，step 400，T1/T5/T6 中最强的方案）。数学和综合均分按所属两个基准等权计算，验收增幅使用未舍入的正式分数。
 
-| 类别 | T1 正式均分 | 本次目标 |
-| --- | ---: | ---: |
-| 数学（MathVerse、ReMI） | 48.98% | >58.98% |
-| 综合（MMMU-Pro、MMBench） | 68.34% | >78.34% |
+| 类别 | T1 | T4 + DAPO step 100 | 增幅（百分点） | >10 个百分点目标 |
+| --- | ---: | ---: | ---: | --- |
+| 数学（MathVerse、ReMI） | 48.98% | 59.67% | **+10.69** | 达成 |
+| 综合（MMMU-Pro、MMBench） | 68.34% | 74.27% | **+5.93** | 未达成 |
 
-使用 T1 同款 Think / seed 43 / checkpoint sampling defaults 协议，评测七个基准、48 个分片，共 48,348 条。ReMI 使用 exact、2,600 题完整分母，结果将包含各项截断率。Val 曲线用于独立留出集上的 checkpoint 选择。最终使用未舍入的正式分项分数计算两类增幅。 [正式协议](project15_think_seed43.md)
+数学已达到目标，综合距 10 个百分点的门槛还差约 4.07 个百分点。MMBench 增幅为 1.12 个百分点，低于 MMMU-Pro 的 10.75 个百分点。
 
-### 03:18 UTC 已完成的正式分项
+### 七项正式评测结果
 
-已按完整分母和 T1 固定协议核验以下分项。
-
-| 基准 | T1 | T4 + DAPO step 100 | 增幅（百分点） | 完成题数 | 截断 |
+| 基准 | T1 | T4 + DAPO step 100 | 增幅（百分点） | 完成题数 | 本次截断 |
 | --- | ---: | ---: | ---: | ---: | ---: |
+| MathVerse | 52.39% | 61.14% | +8.76 | 3,940 | 6/3,940 (0.15%) |
 | ReMI | 45.58% | 58.19% | +12.62 | 2,600 | 18/2,600 (0.69%) |
 | MMMU-Pro | 49.65% | 60.40% | +10.75 | 1,730 | 12/1,730 (0.69%) |
-| ScienceQA | 95.49% | 96.93% | +1.44 | 2,017 | 5/2,017 (0.25%) |
+| MMBench | 87.03% | 88.14% | +1.12 | 4,329 | 0/4,329 (0.00%) |
 | GQA | 59.88% | 59.96% | +0.08 | 12,578 | 96/12,578 (0.76%) |
+| ScienceQA | 95.49% | 96.93% | +1.44 | 2,017 | 5/2,017 (0.25%) |
+| MindCube | 28.12% | 40.32% | +12.20 | 21,154 | 59/21,154 (0.28%) |
 
-正式评测已生成 28,730/48,348 道题（9/48 分片），完成计分 20,461 道题（7/48 分片）。MathVerse 的 3,940 道题和 MMBench 的 4,329 道题均已生成，等待 judge 阶段完成计分。数学和综合类别均分待上述两项完成后计算。
+全部 48 个分片、48,348 条生成及计分记录均通过校验。七项等权均值为 59.73% → 66.44%（+6.71 个百分点），总体截断为 196/48,348（0.41%），T1 为 54/48,348（0.11%）。MMBench 采用完整 CircularEval 旋转组评分，表中的题数为生成记录数。
 
-- 训练任务在公共科研项目 3 号机房-2，8×H200，step 260/300。[QZ 训练任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-6384fa6b-98cd-4d35-8ff3-44124632e3cc?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
-- Step 100 提前评测任务在公共科研项目 3 号机房，8×H200，smoke 56/56 题验收通过，正式评测运行中。[QZ B6 任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-ba86ca45-f436-49f9-99b3-43bf0e590e32?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
+### 评测复现与运行状态
 
-训练结束时若最佳权重仍为 step 100，将直接复用本次已核验的 B6 结果。两项任务均设置 120 分钟失败保留和 30 分钟巡检。训练使用已推送版本 `74cd598`，评测使用 T1 固定版本 `17d92aa`。
+使用 T1 同款 `project15-think-seed43-v1` 协议、Think / seed 43 / 单次生成、temperature 1.0，并继承 checkpoint 的 top-k 20、top-p 0.8。推理后端为 vLLM 0.18.0，lmms-eval 固定在 `88b23e2` 及 T1 审核过的补丁，判分模型为 Qwen3-VL-32B-Instruct。沿用原 T1 评测的 `eval-runs/project15-think-seed43-20261203/assets` 固定数据资产，包括 MMBench、MathVerse 快照和 ReMI 的已固定标注回放。[正式协议](project15_think_seed43.md)
+
+本次运行标识为 `t4_dapo_rolling_step100_think_seed43_midterm7`，评测权重为共享运行目录中的 `eval-early-step100/checkpoint`（step 100，独立 Val 等权均值 78.28125%）。运行清单身份 SHA-256 为 `ed471c73027937880aa7b7964c0e15a37bf6117a457c6c5891c1fcd948615a39`。
+
+启动命令为 `bash scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43 --think-mode think --stage b6`。ReMI 使用 `python scripts/sft_rl/remi_reeval.py --mode exact --jsonl "$REMI_REPLAY" --label-jsonl "$REMI_LABELS" --aggregate-mean`，其中回放文件为本次运行目录下的 `b6/remi/full/replay/remi.jsonl`，标注文件来自固定数据资产下的 `remi_replay/raw_responses/qwen3vl8b_ReMI_test_len65536_maxtok1024_raw.jsonl`。独立复查确认 ReMI 使用完整 2,600 题分母，七项得分及截断数与正式 validator 回执一致。
+
+- 训练任务在公共科研项目 3 号机房-2，8×H200，step 264/300，继续 300 步训练计划。[QZ 训练任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-6384fa6b-98cd-4d35-8ff3-44124632e3cc?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
+- Step 100 提前评测任务在公共科研项目 3 号机房，8×H200，smoke 56/56 题验收通过，48/48 正式分片均已完成。QZ 状态为 `job_succeeded`。[QZ B6 任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-ba86ca45-f436-49f9-99b3-43bf0e590e32?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
+
+训练结束时若最佳权重仍为 step 100，将直接复用本次已核验的 B6 结果。训练任务设置 120 分钟失败保留和 30 分钟巡检，训练使用已推送版本 `74cd598`，评测使用 T1 固定版本 `17d92aa`。
