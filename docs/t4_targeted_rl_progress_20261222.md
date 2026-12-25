@@ -1,6 +1,6 @@
-# T4 后续 DAPO 训练进展（2026-12-22）
+# T4 后续 DAPO 训练与 B6 评测结果（2026-12-22）
 
-截至 06:43 UTC，基于交付的 T4（ISO + MOPD）权重进行的 DAPO 训练已完成 **272/300 步（90.7%）**。最近完整训练断点为 step 250，独立验证最优权重为 step 100。Step 100 的独立 8×H200 B6 正式评测已于 04:24 UTC 完成并通过结果校验。数学类别较 T1 提升 **10.69 个百分点**，较原 T4 提升约 **1.56 个百分点**。综合类别较 T1 提升 **5.93 个百分点**，较原 T4 下降约 **0.10 个百分点**。
+基于交付的 T4（ISO + MOPD）权重，DAPO 已完成 **300/300 步**，最终 B6 的 **48/48 分片**均通过校验。相对 T1 GRPO，数学提升 **10.69 个百分点**，达到目标。综合提升 **5.93 个百分点**，仍低于 10 个百分点的目标。
 
 ## 数据策略
 
@@ -20,7 +20,7 @@
 
 ## 训练方法
 
-采用 veRL 0.9.0 的 DAPO 组件，使用二元可验证奖励和完整 `<answer>` 格式约束，动态过滤同组全对或全错的样本并补齐更新批次。每步 64 组 × 8 rollouts，学习率 1e-6，warmup 10 步，token-mean loss，非对称 clip 0.20 / 0.28，prompt / response 上限分别为 4,096 / 8,192 tokens。全量计划 300 步，当前每 50 步保存和验证，滚动保留最近可续跑状态和最佳验证权重。 [训练配置](../configs/training/t4_targeted_rl.yaml) · [DAPO](https://arxiv.org/abs/2503.14476)
+采用 veRL 0.9.0 的 DAPO 组件，使用二元可验证奖励和完整 `<answer>` 格式约束，动态过滤同组全对或全错的样本并补齐更新批次。每步 64 组 × 8 rollouts，学习率 1e-6，warmup 10 步，token-mean loss，非对称 clip 0.20 / 0.28，prompt / response 上限分别为 4,096 / 8,192 tokens。从 step 75 恢复后，在 step 100、150、200、250、300 保存和验证，滚动保留最近可续跑状态和最佳验证权重。 [训练配置](../configs/training/t4_targeted_rl.yaml) · [DAPO](https://arxiv.org/abs/2503.14476)
 
 ## 验证曲线
 
@@ -38,10 +38,11 @@
 | 150 | 77.81 | 76.79 | 77.30 | 98.00 |
 | 200 | 46.25 | 62.50 | 54.38 | 62.50 |
 | 250 | 12.50 | 33.21 | 22.86 | 25.50 |
+| 300 | 1.25 | 20.36 | 10.80 | 12.17 |
 
-十个验证点均使用相同的 600 道留出题和单次 greedy 生成。按类别记录的奖励、格式通过数与完整验证记录交叉核验。恢复过程中 step 25 和 75 有复测，图表采用同一步最后一份完整验证。均值对两类等权计算，格式通过率以全部 600 题为分母。
+11 个验证点均使用相同的 600 道留出题和单次 greedy 生成。按类别记录的奖励、格式通过数与完整验证记录交叉核验。恢复过程中 step 25 和 75 有复测，图表采用同一步最后一份完整验证。均值对两类等权计算，格式通过率以全部 600 题为分母。
 
-Step 100 等权验证均值比 T4 起点提高 3.30 个百分点。200 步起验证奖励和完整答案格式通过率显著下降，后段单步耗时也增至约 15–20 分钟。当前以 step 100 作为优先评测权重，同时继续完成原训练。
+Step 100 的等权验证均值最高，比 T4 起点提高 3.30 个百分点。验证奖励和完整答案格式通过率从 step 200 起同步下降。训练结束后按留出集等权奖励选定 step 100，并复用该权重已通过校验的 B6 结果。
 
 ## B6 正式评测
 
@@ -53,7 +54,7 @@ Step 100 等权验证均值比 T4 起点提高 3.30 个百分点。200 步起验
 | 综合（MMMU-Pro、MMBench） | 68.34% | 74.37% | 74.27% | **+5.93** | −0.10 | 未达成 |
 | 七项等权均值 | 59.73% | 65.88% | 66.44% | +6.71 | +0.56 | — |
 
-数学已达到目标，综合距 10 个百分点的门槛还差约 4.07 个百分点。DAPO 相对原 T4 的数学收益主要来自 ReMI（+3.15 个百分点），综合基本持平，其中 MMMU-Pro 提升 0.23 个百分点，MMBench 下降 0.43 个百分点。
+DAPO 相对原 T4 的数学收益主要来自 ReMI（+3.15 个百分点），综合基本持平，其中 MMMU-Pro 提升 0.23 个百分点，MMBench 下降 0.43 个百分点。
 
 ### 七项正式评测结果
 
@@ -79,7 +80,7 @@ T4 交付报告采用相同的采样、后端、判分配置和完整分母，�
 
 启动命令为 `bash scripts/eval/run_pinned_eval.sh --protocol project15-think-seed43 --think-mode think --stage b6`。ReMI 使用 `python scripts/sft_rl/remi_reeval.py --mode exact --jsonl "$REMI_REPLAY" --label-jsonl "$REMI_LABELS" --aggregate-mean`，其中回放文件为本次运行目录下的 `b6/remi/full/replay/remi.jsonl`，标注文件来自固定数据资产下的 `remi_replay/raw_responses/qwen3vl8b_ReMI_test_len65536_maxtok1024_raw.jsonl`。独立复查确认 ReMI 使用完整 2,600 题分母，七项得分及截断数与正式 validator 回执一致。
 
-- 训练任务在公共科研项目 3 号机房-2，8×H200，step 272/300，继续 300 步训练计划。[QZ 训练任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-6384fa6b-98cd-4d35-8ff3-44124632e3cc?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
-- Step 100 提前评测任务在公共科研项目 3 号机房，8×H200，smoke 56/56 题验收通过，48/48 正式分片均已完成。QZ 状态为 `job_succeeded`。[QZ B6 任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-ba86ca45-f436-49f9-99b3-43bf0e590e32?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
+- 训练任务在公共科研项目 3 号机房-2 使用 8×H200，于 12 月 22 日 17:09 UTC 成功结束并释放节点。Step 300 的完整续跑状态已核验 8 个 rank 的 25 个归档。[QZ 训练任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-6384fa6b-98cd-4d35-8ff3-44124632e3cc?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
+- Step 100 的提前评测在公共科研项目 3 号机房使用 8×H200，于同日 04:24 UTC 成功结束并释放节点，smoke 56/56 题验收通过。[QZ B6 任务](https://qz.sii.edu.cn/jobs/distributedTrainingDetail/job-ba86ca45-f436-49f9-99b3-43bf0e590e32?spaceId=ws-9dcc0e1f-80a4-4af2-bc2f-0e352e7b17e6)
 
-训练结束时若最佳权重仍为 step 100，将直接复用本次已核验的 B6 结果。训练任务设置 120 分钟失败保留和 30 分钟巡检，训练使用已推送版本 `74cd598`，评测使用 T1 固定版本 `17d92aa`。
+共享运行目录 `run-public-20261220-rolling` 在项目盘保留 `dapo/full/checkpoints/global_step_100` 的最佳 HF 权重和 `global_step_300` 的续跑状态与 HF 导出。最终权重选择及对照分数见同目录下的 `eval/completed.json`。训练使用 `74cd598`，评测使用 T1 固定版本 `17d92aa`。

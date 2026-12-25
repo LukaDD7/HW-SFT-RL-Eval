@@ -1,6 +1,6 @@
 # T4 后续强化学习
 
-[2026-12-22 训练进展、数据配比与 Val 曲线](t4_targeted_rl_progress_20261222.md)
+[2026-12-22 训练与 B6 评测结果、数据配比及 Val 曲线](t4_targeted_rl_progress_20261222.md)
 
 从 T4 交付的 Open-MOPD `mopd_router_3ep_quality_20261112_153849/final_hf`（MOPD step 351）初始化。T3 的同一起点继续跑了 400 步 RLSD/RLRT。接收 checkpoint 后核对导出来源。公开 route-v2 step351 与该导出的权重等价性仍待核验。 [T4 交付](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/16#issuecomment-7433763241) · [T3 交付](https://github.com/LukaDD7/HW-SFT-RL-Eval/issues/15#issuecomment-7410996842)
 
