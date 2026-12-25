@@ -1,0 +1,121 @@
+--- a/verl/utils/checkpoint/fsdp_checkpoint_manager.py
++++ b/verl/utils/checkpoint/fsdp_checkpoint_manager.py
+@@ -33,6 +33,8 @@
+ from verl.utils.fsdp_utils import fsdp_version, get_fsdp_full_state_dict, get_fsdp_state_ctx
+ from verl.utils.logger import log_with_rank
+ from verl.utils.transformers_compat import drop_tied_target_keys, get_auto_model_for_vision2seq
++
++from dual_track_opd.training.t4_checkpoints import save_rank_archive
+
+ from .checkpoint_manager import BaseCheckpointManager
+
+@@ -344,12 +346,12 @@
+                             logger=logger,
+                             log_only_rank_0=True,
+                         )
+-                    torch.save(model_state_dict, model_path)
++                    save_rank_archive(model_state_dict, model_path)
+                     log_with_rank(f"Saved model to {os.path.abspath(model_path)}", rank=self.rank, logger=logger)
+
+                 if self.should_save_optimizer:
+                     optimizer_state_dict = self.optimizer.state_dict()
+-                    torch.save(optimizer_state_dict, optim_path)
++                    save_rank_archive(optimizer_state_dict, optim_path)
+                     log_with_rank(f"Saved optim to {os.path.abspath(optim_path)}", rank=self.rank, logger=logger)
+
+                 if self.should_save_extra:
+@@ -358,7 +360,7 @@
+                         "lr_scheduler": lr_scheduler_state_dict,
+                         "rng": self.get_rng_state(),
+                     }
+-                    torch.save(extra_state_dict, extra_path)
++                    save_rank_archive(extra_state_dict, extra_path)
+                     log_with_rank(f"Saved extra_state to {os.path.abspath(extra_path)}", rank=self.rank, logger=logger)
+
+         if self.rank == 0:
+--- a/verl/trainer/ppo/v1/trainer_base.py
++++ b/verl/trainer/ppo/v1/trainer_base.py
+@@ -22,6 +22,7 @@
+ from concurrent.futures import ThreadPoolExecutor
+ from functools import partial
+ from pprint import pprint
++from pathlib import Path
+ from typing import Any, Optional
+
+ import numpy as np
+@@ -35,6 +36,8 @@
+ from torchdata.stateful_dataloader import StatefulDataLoader
+ from tqdm import tqdm
+ from transfer_queue import KVBatchMeta
++
++from dual_track_opd.training.t4_checkpoints import begin_checkpoint, publish_checkpoint, record_validation
+
+ from verl.checkpoint_engine import CheckpointEngineManager
+ from verl.experimental.agent_loop import AgentLoopManager
+@@ -421,6 +424,7 @@
+             self.on_validate_end()
+             assert val_metrics, f"{val_metrics=}"
+             pprint(f"Initial validation metrics: {val_metrics}")
++            self._record_checkpoint_validation(val_metrics)
+             self.logger.log(data=val_metrics, step=self.global_steps)
+             if self.config.trainer.get("val_only", False):
+                 self._shutdown_dump_executor()
+@@ -475,6 +479,7 @@
+                     self.on_validate_begin()
+                     val_metrics: dict = self._validate()
+                     self.on_validate_end()
++                    self._record_checkpoint_validation(val_metrics)
+                     if is_last_step:
+                         last_val_metrics = val_metrics
+                 metrics.update(val_metrics)
+@@ -892,13 +897,18 @@
+         )
+         return len(inflight_uids)
+
++    def _record_checkpoint_validation(self, metrics):
++        if self.config.trainer.experiment_name == "dapo_full":
++            record_validation(
++                Path(self.config.trainer.default_local_dir), self.global_steps, metrics,
++                interval=self.config.trainer.test_freq, final_step=self.total_training_steps,
++            )
++
+     def _save_checkpoint(self):
+-        """Save actor, critic, and dataloader checkpoints to local (and optionally remote) storage."""
+-        from verl.utils.fs import local_mkdir_safe
+-
+-        local_global_step_folder = os.path.join(
+-            self.config.trainer.default_local_dir, f"global_step_{self.global_steps}"
+-        )
++        """Save actor and dataloader state in a project-volume staging directory."""
++        checkpoint_root = Path(self.config.trainer.default_local_dir)
++        stage = begin_checkpoint(checkpoint_root, self.global_steps)
++        local_global_step_folder = str(stage)
+         logger.info(f"Saving checkpoint to {local_global_step_folder}")
+
+         # resolve max checkpoints to keep
+@@ -941,7 +951,6 @@
+             )
+
+         # save dataloader state
+-        local_mkdir_safe(local_global_step_folder)
+         dataloader_local_path = os.path.join(local_global_step_folder, "data.pt")
+         torch.save(self.train_dataloader.state_dict(), dataloader_local_path)
+
+@@ -955,16 +964,7 @@
+                 metadata={"global_steps": self.global_steps},
+             )
+
+-        # write latest checkpointed iteration tracker for atomic resume
+-        actor_ckpt_cfg = self.config.actor_rollout_ref.actor.get("checkpoint", {})
+-        if actor_ckpt_cfg.get("async_save", False):
+-            logger.info("skip write latest_checkpointed_iteration.txt when async_save is True")
+-            return
+-        local_latest_checkpointed_iteration = os.path.join(
+-            self.config.trainer.default_local_dir, "latest_checkpointed_iteration.txt"
+-        )
+-        with open(local_latest_checkpointed_iteration, "w") as f:
+-            f.write(str(self.global_steps))
++        publish_checkpoint(checkpoint_root, stage, self.global_steps, self.config.trainer.n_gpus_per_node)
+
+     def _validate(self) -> dict[str, float]:
+         # Lists to collect samples for the table
